@@ -1,0 +1,22 @@
+/.gradle/
+/build/
+/app/build/
+/local.properties
+/.idea/
+*.iml
+/.cxx/
+/captures/
+/.asr-cache/
+*.apk
+*.ap_
+.DS_Store
+keystore.properties
+keystore/
+*.jks
+*.keystore
+# Local copyrighted books stay off the public tree.
+app/src/androidTest/assets/fixtures/green-light.epub
+app/src/androidTest/assets/fixtures/roy-sebag.epub
+app/src/androidTest/assets/fixtures/pressfield.m4b
+app/src/androidTest/assets/fixtures/pressfield-ru-12s.wav
+app/src/androidTest/assets/fixtures/calibre-sebag/

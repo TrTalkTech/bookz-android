@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description><title-info>
+    <book-title>FB2 Книга</book-title>
+    <author><first-name>Иван</first-name><last-name>Тестов</last-name></author>
+  </title-info></description>
+  <body>
+    <section><title><p>Глава 1</p></title><p>Текст первой главы с цитатой.</p></section>
+    <section><title><p>Глава 2</p></title><p>Вторая глава продолжение.</p></section>
+  </body>
+</FictionBook>
