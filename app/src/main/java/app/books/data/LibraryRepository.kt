@@ -86,6 +86,15 @@ class LibraryRepository(private val context: Context) {
         ) {
             return true
         }
+        // Single-file EPUBs were imported as a generated cover page only.
+        if (book.format == BookFormat.EPUB.name &&
+            meta.spine.size == 1 &&
+            html.contains("alt=\"Обложка\"") &&
+            first.length() < 4000
+        ) {
+            val original = File(book.filePath)
+            if (original.exists() && original.length() > first.length() * 4) return true
+        }
         return false
     }
 

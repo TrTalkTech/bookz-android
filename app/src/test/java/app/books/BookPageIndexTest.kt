@@ -73,5 +73,10 @@ class BookPageIndexTest {
         assertThat(indexer).doesNotContain("goPageIndex")
         val bridge = File("src/main/assets/reader_bridge.js").readText()
         assertThat(bridge).contains("layoutSettled: function")
+        assertThat(bridge).contains("function windowBox()")
+        assertThat(bridge).contains("window.innerHeight")
+        assertThat(bridge).doesNotContain(
+            "document.documentElement.clientHeight ||\n      window.innerHeight",
+        )
     }
 }
