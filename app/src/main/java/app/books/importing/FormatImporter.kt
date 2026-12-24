@@ -448,12 +448,15 @@ class FormatImporter {
                 }
                 require(spineFiles.isNotEmpty()) { "Не удалось извлечь главы EPUB" }
 
-                // Ensure cover image is the first page when we have cover art
-                val firstLooksLikeCover = spineFiles.firstOrNull()?.let { rel ->
-                    val html = File(packageDir, rel).readText(Charsets.UTF_8).lowercase()
-                    html.contains("<img") && (html.contains("cover") || html.length < 2500)
-                } == true
-                if (coverBytes != null && !firstLooksLikeCover) {
+                // A dedicated cover page is short. A single-file book can start
+                // with a cover image and still hold every chapter after it.
+                val firstHtml = spineFiles.firstOrNull()?.let { rel ->
+                    File(packageDir, rel).readText(Charsets.UTF_8)
+                }.orEmpty()
+                val firstIsCoverOnly = looksLikeCoverOnlyPage(firstHtml)
+                val firstAlreadyHasCover = firstHtml.contains("<img", ignoreCase = true) &&
+                    (firstIsCoverOnly || firstHtml.contains("cover", ignoreCase = true))
+                if (coverBytes != null && !firstAlreadyHasCover) {
                     val coverAsset = coverHref?.let { hrefToAsset[it] }
                         ?: hrefToAsset["cover.jpg"]
                         ?: storeAsset("cover.jpg", coverBytes)
@@ -475,7 +478,7 @@ class FormatImporter {
                     autoToc.forEachIndexed { i, e -> autoToc[i] = e.copy(spineIndex = e.spineIndex + 1) }
                     autoToc.add(0, TocEntry("Обложка", 0))
                     hrefToSpineIndex.replaceAll { _, v -> v + 1 }
-                } else if (coverBytes != null && firstLooksLikeCover) {
+                } else if (coverBytes != null && firstIsCoverOnly) {
                     // Replace first spine with a full-viewport cover page pointing at extracted asset
                     val coverAsset = coverHref?.let { hrefToAsset[it] }
                         ?: hrefToAsset.values.firstOrNull { it.contains("cover", true) }
@@ -513,8 +516,15 @@ class FormatImporter {
                     parseNcx(ncx, hrefToSpineIndex)
                 }.orEmpty()
 
+                val navHref = findNavHref(opfXml, manifest)
+                val navToc = navHref?.let { href ->
+                    val nav = readZip(resolve(href))?.toString(Charsets.UTF_8) ?: return@let null
+                    parseNav(nav, href, hrefToSpineIndex)
+                }.orEmpty()
+
                 val toc = when {
                     ncxToc.size >= 2 -> ncxToc
+                    navToc.size >= 2 -> navToc
                     else -> autoToc
                 }
 
@@ -546,6 +556,73 @@ class FormatImporter {
         </style></head>
         <body><div class="wrap"><img alt="Обложка" src="$imgSrc"/></div></body></html>
     """.trimIndent()
+
+    private fun looksLikeCoverOnlyPage(html: String): Boolean {
+        if (!html.contains("<img", ignoreCase = true)) return false
+        val text = html
+            .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+            .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&nbsp;", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return text.length < 200
+    }
+
+    private fun findNavHref(opfXml: String, manifest: Map<String, String>): String? {
+        Regex("""(?is)<item\b([^>]+)/?>""").findAll(opfXml).forEach { match ->
+            val attrs = match.groupValues[1]
+            val props = attr(attrs, "properties").orEmpty()
+            if (props.split(Regex("\\s+")).any { it.equals("nav", ignoreCase = true) }) {
+                return attr(attrs, "href")
+            }
+        }
+        return manifest.values.firstOrNull { href ->
+            val name = href.substringAfterLast('/').lowercase()
+            name == "nav.xhtml" || name == "nav.html" || name == "toc.xhtml"
+        }
+    }
+
+    private fun parseNav(
+        navHtml: String,
+        navHref: String,
+        hrefToSpineIndex: Map<String, Int>,
+    ): List<TocEntry> {
+        val tocBlock = Regex(
+            """(?is)<nav\b[^>]*(?:epub:type|type)\s*=\s*["'][^"']*\btoc\b[^"']*["'][^>]*>(.*?)</nav>""",
+        ).find(navHtml)?.groupValues?.get(1) ?: navHtml
+        val out = mutableListOf<TocEntry>()
+        Regex("""(?is)<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""")
+            .findAll(tocBlock)
+            .forEach { match ->
+                val label = unescapeXml(match.groupValues[2].replace(Regex("<[^>]+>"), " "))
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .ifBlank { return@forEach }
+                val rawHref = unescapeXml(match.groupValues[1]).trim()
+                if (rawHref.startsWith("#")) return@forEach
+                val path = rawHref.substringBefore('#').substringBefore('?')
+                val decoded = runCatching { java.net.URLDecoder.decode(path, Charsets.UTF_8.name()) }
+                    .getOrDefault(path)
+                val resolved = resolveRelative(navHref, decoded)
+                val idx = hrefToSpineIndex[resolved]
+                    ?: hrefToSpineIndex[decoded]
+                    ?: hrefToSpineIndex[decoded.substringAfterLast('/')]
+                    ?: hrefToSpineIndex[resolved.substringAfterLast('/')]
+                    ?: return@forEach
+                out += TocEntry(label, idx)
+            }
+        return out.distinctBy { it.spineIndex to it.title }
+    }
+
+    private fun unescapeXml(raw: String): String =
+        raw.replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
 
     private fun parseNcx(ncx: String, hrefToSpineIndex: Map<String, Int>): List<TocEntry> {
         val out = mutableListOf<TocEntry>()

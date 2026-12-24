@@ -1253,19 +1253,34 @@
     window.BooksHost.onPageInfo(state.page, state.pageCount, pct);
   }
 
+  /**
+   * WebView window box. documentElement.clientHeight grows with a long chapter
+   * before html/body are constrained, and using that value makes one giant
+   * column so the reader stays on the cover.
+   */
+  function windowBox() {
+    var vv = window.visualViewport;
+    var w =
+      (vv && vv.width) ||
+      window.innerWidth ||
+      document.documentElement.clientWidth ||
+      360;
+    var h =
+      (vv && vv.height) ||
+      window.innerHeight ||
+      document.documentElement.clientHeight ||
+      640;
+    return { w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) };
+  }
+
   function layout(scrollMode) {
     ensureViewport();
     state.lastScrollMode = !!scrollMode;
     state.layoutSettled = false;
     // Always size to the WebView window box (not a previously inset child).
-    state.pageW =
-      document.documentElement.clientWidth ||
-      window.innerWidth ||
-      360;
-    state.pageH =
-      document.documentElement.clientHeight ||
-      window.innerHeight ||
-      640;
+    var box = windowBox();
+    state.pageW = box.w;
+    state.pageH = box.h;
     state.isCover = detectCover();
     // Detect cover before wrapping; also after wrap
     if (!state.isCover) {
@@ -1307,10 +1322,9 @@
     clearBookmarkAlign();
     state.paginated = !scrollMode;
     // Keep pageW/H as the window box; injectChromeCss sizes viewport to match.
-    state.pageW =
-      document.documentElement.clientWidth || window.innerWidth || state.pageW;
-    state.pageH =
-      document.documentElement.clientHeight || window.innerHeight || state.pageH;
+    var boxAfterWrap = windowBox();
+    state.pageW = boxAfterWrap.w;
+    state.pageH = boxAfterWrap.h;
     injectChromeCss(!!scrollMode);
 
     if (state.paginated) {
