@@ -108,6 +108,31 @@ object TocPages {
         spineStart + within
     }
 
+    /**
+     * Replace estimated starts with live CSS pages of the heading.
+     * [measuredInSpine] is 0-based within [spineIndex]; -1 keeps the estimate.
+     */
+    fun overlayMeasuredHeadingPages(
+        toc: List<TocEntry>,
+        spinePageCounts: IntArray,
+        estimatedStarts: IntArray,
+        spineIndex: Int,
+        measuredInSpine: IntArray,
+    ): IntArray {
+        if (estimatedStarts.size != toc.size) return estimatedStarts
+        if (measuredInSpine.size != toc.size) return estimatedStarts
+        val spineStart = startPage(spinePageCounts, spineIndex)
+        val pages = spinePageCounts.getOrElse(spineIndex) { 1 }.coerceAtLeast(1)
+        return IntArray(toc.size) { i ->
+            val measured = measuredInSpine[i]
+            if (toc[i].spineIndex != spineIndex || measured < 0) {
+                estimatedStarts[i]
+            } else {
+                spineStart + measured.coerceIn(0, pages - 1)
+            }
+        }
+    }
+
     fun currentBookPage(
         spinePageCounts: IntArray,
         spineIndex: Int,

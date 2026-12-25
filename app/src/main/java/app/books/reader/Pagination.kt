@@ -20,13 +20,14 @@ object Pagination {
 
     /**
      * Soft ceiling mirroring reader_bridge.js pageCountCapFromText — rejects
-     * absurd scrollWidth spikes (e.g. 6/74) while allowing sparse/image chapters.
+     * absurd scrollWidth spikes (e.g. 6/74) while allowing sparse/image chapters
+     * and dense single-file books whose real pages exceed chars/900.
      */
     fun pageCountCapFromText(plainText: String, charsPerPage: Int = 900): Int {
         val n = plainText.replace(Regex("\\s+"), " ").trim().length
         if (n <= 0) return 4
         val est = ((n + charsPerPage - 1) / charsPerPage).coerceAtLeast(1)
-        return maxOf(6, minOf(est * 2 + 4, est + 16))
+        return maxOf(6, est * 2 + 4)
     }
 
     /** Dampen one-frame measure spikes (14→74) until a later measure agrees. */
