@@ -75,6 +75,25 @@ class PaginationTest {
     }
 
     @Test
+    fun pageCountCapAllowsDenseSingleFileBook() {
+        // Oppo layout of «Точка кипения»: ~829k chars, 1576 CSS columns.
+        // chars/900 + 16 = 938 clipped the real count and mapped chapter 2
+        // to a page before its heading.
+        val text = "я".repeat(828_977)
+        val cap = Pagination.pageCountCapFromText(text)
+        assertThat(cap).isAtLeast(1576)
+        assertThat(cap).isLessThan(2500)
+        val bridge = java.io.File("src/main/assets/reader_bridge.js").readText()
+        assertThat(bridge).contains("return Math.max(6, est * 2 + 4);")
+        assertThat(bridge).doesNotContain("est + 16")
+        assertThat(bridge).contains("CHAPTER_BREAK_CSS")
+        assertThat(bridge).contains("break-before:column")
+        assertThat(bridge).contains("-webkit-column-break-before:always")
+        assertThat(bridge).doesNotContain("page-break-before:always")
+        assertThat(bridge).contains("#books-page-inner h1+h2")
+    }
+
+    @Test
     fun settlePageCountRejectsSuddenInflation() {
         assertThat(Pagination.settlePageCount(14, 74)).isEqualTo(14)
         assertThat(Pagination.settlePageCount(14, 16)).isEqualTo(16)

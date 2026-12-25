@@ -921,6 +921,8 @@ fun ReaderScreen(
     var showAa by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
     var tocLayout by remember { mutableStateOf<TocPages.TocLayout?>(null) }
+    var tocMeasuredPages by remember { mutableStateOf(IntArray(0)) }
+    var tocMeasureToken by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     val appDark = LocalBookZDarkTheme.current
     var theme by remember { mutableStateOf(settings.readerTheme) }
@@ -1227,13 +1229,33 @@ fun ReaderScreen(
             else -> IntArray(0)
         }
     }
-    val tocStartPages = remember(m.toc, tocLayout, tocSpinePageCounts) {
+    val tocStartPages = remember(m.toc, tocLayout, tocSpinePageCounts, tocMeasuredPages, spineIndex) {
         val layout = tocLayout
         if (layout == null || tocSpinePageCounts.isEmpty()) {
             IntArray(0)
         } else {
-            TocPages.startPages(m.toc, tocSpinePageCounts, layout.anchors)
+            val estimated = TocPages.startPages(m.toc, tocSpinePageCounts, layout.anchors)
+            TocPages.overlayMeasuredHeadingPages(
+                toc = m.toc,
+                spinePageCounts = tocSpinePageCounts,
+                estimatedStarts = estimated,
+                spineIndex = spineIndex,
+                measuredInSpine = tocMeasuredPages,
+            )
         }
+    }
+    val tocFragments = remember(m.toc, spineIndex) {
+        m.toc.map { entry ->
+            if (entry.spineIndex == spineIndex) entry.fragment.orEmpty() else ""
+        }
+    }
+    LaunchedEffect(pageInfo.pageCount, spineIndex, fontScale, lineHeight, cssTheme, scrollMode, readerSize) {
+        tocMeasuredPages = IntArray(0)
+        if (pageInfo.pageCount <= 1 || scrollMode) return@LaunchedEffect
+        delay(80)
+        tocMeasureToken += 1
+        delay(450)
+        tocMeasureToken += 1
     }
     val currentTocIndex = run {
         if (tocStartPages.isNotEmpty() && tocSpinePageCounts.isNotEmpty()) {
@@ -1260,6 +1282,9 @@ fun ReaderScreen(
     LaunchedEffect(showToc) {
         if (showToc && currentTocIndex >= 0) {
             tocListState.scrollToItem(currentTocIndex)
+        }
+        if (showToc && pageInfo.pageCount > 1 && !scrollMode) {
+            tocMeasureToken += 1
         }
     }
     val pageLabel = if (!scrollMode && !isPdfBook && displayChapterCounts.size == m.spine.size) {
@@ -1414,6 +1439,11 @@ fun ReaderScreen(
                 goPageToken = goPageToken,
                 jumpHighlightId = jumpHighlightId,
                 jumpHighlightToken = jumpHighlightToken,
+                tocFragments = tocFragments,
+                tocMeasureToken = tocMeasureToken,
+                onTocHeadingPages = { pages ->
+                    if (pages.size == m.toc.size) tocMeasuredPages = pages
+                },
                 bookmarkCaptureToken = bookmarkCaptureToken,
                 clearSelectionToken = clearSelectionToken,
                 commitSelectionToken = commitSelectionToken,
@@ -2274,29 +2304,41 @@ fun ReaderScreen(
                                 .clickable {
                                     val target = entry.spineIndex.coerceIn(0, m.spine.lastIndex)
                                     val fragment = entry.fragment?.takeIf { it.isNotBlank() }
+                                    val listed = tocStartPages.getOrNull(index)
+                                    val measured = tocMeasuredPages.getOrNull(index) ?: -1
                                     val layout = tocLayout
-                                    val within = if (layout != null) {
-                                        val anchor = layout.anchors.getOrNull(index)
-                                        val pages = tocSpinePageCounts.getOrElse(target) {
-                                            layout.spinePageCounts.getOrElse(target) { 1 }
+                                    val within = when {
+                                        listed != null && tocSpinePageCounts.isNotEmpty() -> {
+                                            (listed - TocPages.startPage(tocSpinePageCounts, target))
+                                                .coerceAtLeast(0)
                                         }
-                                        if (anchor == null) {
-                                            0
-                                        } else {
-                                            TocPages.pageInSpine(
-                                                anchor.charOffset,
-                                                anchor.textLength,
-                                                pages,
-                                            )
+                                        layout != null -> {
+                                            val anchor = layout.anchors.getOrNull(index)
+                                            val pages = tocSpinePageCounts.getOrElse(target) {
+                                                layout.spinePageCounts.getOrElse(target) { 1 }
+                                            }
+                                            if (anchor == null) {
+                                                0
+                                            } else {
+                                                TocPages.pageInSpine(
+                                                    anchor.charOffset,
+                                                    anchor.textLength,
+                                                    pages,
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        0
+                                        else -> 0
                                     }
                                     if (target != spineIndex) {
                                         spineIndex = target
                                         pageInfo = ReaderPageInfo(within, 1, 0f)
                                     }
-                                    if (!fragment.isNullOrBlank()) {
+                                    // Open the listed page itself once the heading page is known.
+                                    if (measured >= 0 && target == spineIndex) {
+                                        jumpFragment = null
+                                        goPageIndex = within
+                                        goPageToken += 1
+                                    } else if (!fragment.isNullOrBlank()) {
                                         jumpFragment = fragment
                                         jumpToken += 1
                                         goPageIndex = null

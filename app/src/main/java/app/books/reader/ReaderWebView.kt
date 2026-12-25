@@ -119,6 +119,12 @@ fun ReaderWebView(
     jumpHighlightId: String? = null,
     /** Bumps when the same highlight id must be re-applied. */
     jumpHighlightToken: Int = 0,
+    /** TOC fragment ids for the current spine; empty slots are skipped. */
+    tocFragments: List<String> = emptyList(),
+    /** Bumps to remeasure heading pages after pagination settles. */
+    tocMeasureToken: Int = 0,
+    /** 0-based in-spine heading pages aligned with [tocFragments]; -1 if unknown. */
+    onTocHeadingPages: (IntArray) -> Unit = {},
 ) {
     val bridgeJs = remember { null as String? }
     val callbacks = remember { ReaderWebCallbacks() }
@@ -134,6 +140,7 @@ fun ReaderWebView(
     callbacks.onBookmarkSnippet = onBookmarkSnippet
     callbacks.onBookmarkAnchor = onBookmarkAnchor
     callbacks.onHighlightTap = onHighlightTap
+    callbacks.onTocHeadingPages = onTocHeadingPages
     callbacks.packagePath = packagePath
     AndroidView(
         modifier = modifier,
@@ -524,6 +531,16 @@ fun ReaderWebView(
             web.evaluateJavascript("BooksReader && BooksReader.scrollPercent()") { raw ->
                 raw?.toFloatOrNull()?.let(callbacks.onScrollPercent)
             }
+            val lastTocMeasure = web.getTag(R.id.books_toc_measure_token) as? Int
+            if (tocMeasureToken != 0 && lastTocMeasure != tocMeasureToken && tocFragments.isNotEmpty()) {
+                web.setTag(R.id.books_toc_measure_token, tocMeasureToken)
+                val payload = JSONArray(tocFragments).toString()
+                web.evaluateJavascript(
+                    "BooksReader && BooksReader.pagesForFragments(${JSONObject.quote(payload)})",
+                ) { raw ->
+                    parseTocHeadingPages(raw, tocFragments.size)?.let(callbacks.onTocHeadingPages)
+                }
+            }
             @Suppress("UNUSED_VARIABLE")
             val _b = bridgeJs
         },
@@ -631,6 +648,7 @@ private class ReaderWebCallbacks {
     var onBookmarkSnippet: (String) -> Unit = {}
     var onBookmarkAnchor: (String, Int, Int) -> Unit = { _, _, _ -> }
     var onHighlightTap: (String) -> Unit = {}
+    var onTocHeadingPages: (IntArray) -> Unit = {}
     var packagePath: String = ""
 }
 
@@ -655,7 +673,16 @@ private object R {
         const val books_ime_hidden_for_selection = 0x62f11c10
         const val books_jump_bookmark_token = 0x62f11c11
         const val books_pending_jump_bookmark = 0x62f11c12
+        const val books_toc_measure_token = 0x62f11c13
     }
+}
+
+internal fun parseTocHeadingPages(raw: String?, expected: Int): IntArray? {
+    if (raw.isNullOrBlank() || raw == "null" || expected <= 0) return null
+    val decoded = decodeJsString(raw) ?: raw
+    val arr = runCatching { JSONArray(decoded) }.getOrNull() ?: return null
+    if (arr.length() != expected) return null
+    return IntArray(expected) { i -> arr.optInt(i, -1) }
 }
 
 private fun decodeJsString(raw: String?): String? {

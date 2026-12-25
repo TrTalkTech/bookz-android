@@ -216,4 +216,35 @@ class TocPagesTest {
         assertTrue(anchors[1].charOffset > anchors[0].charOffset)
         assertTrue(plain.substring(anchors[1].charOffset).startsWith("1 Готовы"))
     }
+
+    @Test
+    fun overlayMeasuredHeadingPagesUsesLiveCssPage() {
+        val toc = listOf(
+            TocEntry("2 Приоритетный проект", 0, "2"),
+            TocEntry("3 Посол в Бермудском треугольнике", 0, "3"),
+        )
+        val estimated = intArrayOf(172, 290)
+        val measured = intArrayOf(179, 298)
+        val pages = TocPages.overlayMeasuredHeadingPages(
+            toc = toc,
+            spinePageCounts = intArrayOf(1552),
+            estimatedStarts = estimated,
+            spineIndex = 0,
+            measuredInSpine = measured,
+        )
+        assertEquals(180, pages[0])
+        assertEquals(299, pages[1])
+        val kept = TocPages.overlayMeasuredHeadingPages(
+            toc = toc,
+            spinePageCounts = intArrayOf(1552),
+            estimatedStarts = estimated,
+            spineIndex = 0,
+            measuredInSpine = intArrayOf(-1, 298),
+        )
+        assertEquals(172, kept[0])
+        assertEquals(299, kept[1])
+        val bridge = java.io.File("src/main/assets/reader_bridge.js").readText()
+        assertTrue(bridge.contains("pagesForFragments: function"))
+        assertTrue(bridge.contains("function pageForFragment"))
+    }
 }

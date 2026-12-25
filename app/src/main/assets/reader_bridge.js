@@ -752,6 +752,14 @@
     );
   }
 
+  /** Each h1 chapter starts a fresh page; keep the following title with it. */
+  var CHAPTER_BREAK_CSS =
+    "#books-page-inner h1{break-before:column!important;" +
+    "-webkit-column-break-before:always!important;" +
+    "break-after:avoid;break-inside:avoid;}" +
+    "#books-page-inner h1+h2{break-before:avoid;break-after:avoid;break-inside:avoid;}" +
+    "#books-page-inner h2{break-inside:avoid;}";
+
   function chromeInsetsCss() {
     var dpr = window.devicePixelRatio || 1;
     // Host always passes fixed gutters (stable across chrome show/hide).
@@ -802,6 +810,7 @@
         "word-wrap:break-word;overflow-wrap:anywhere;}" +
         "img,svg,video,table{max-width:100%!important;height:auto!important;}" +
         "pre,code{white-space:pre-wrap!important;word-break:break-word!important;}" +
+        CHAPTER_BREAK_CSS +
         /* Fixed-layout neutralization (Apple Pages) */
         "#books-page-inner div,#books-page-inner p,#books-page-inner span{" +
         "position:static!important;left:auto!important;top:auto!important;" +
@@ -851,6 +860,7 @@
         "px!important;box-sizing:border-box;}" +
         "img,svg,video,table{max-width:100%!important;height:auto!important;}" +
         "pre,code{white-space:pre-wrap!important;word-break:break-word!important;}" +
+        CHAPTER_BREAK_CSS +
         ".epigraph{margin-left:12%!important;width:76%!important;max-width:100%!important;}" +
         "#books-page-inner [style*='position:absolute'],#books-page-inner [style*='position: absolute']{" +
         "position:static!important;left:auto!important;top:auto!important;" +
@@ -913,10 +923,12 @@
     var text = (root.innerText || root.textContent || "").replace(/\s+/g, " ").trim();
     var chars = text.length;
     if (chars <= 0) return 4;
-    // Tall-phone column ≈ 900–1400 chars/page with reading gutters. Cap rejects
-    // scrollWidth blowups (74/61) while allowing image-heavy chapters some slack.
+    // Tall-phone column ≈ 900–1400 chars/page with reading gutters. A single-file
+    // book on a dense phone can land nearer 500 chars/page, so keep 2× slack.
+    // est+16 clipped that layout (938 vs 1576) and hid chapter headings.
+    // 2× still rejects scrollWidth spikes such as 6 → 74.
     var est = Math.max(1, Math.ceil(chars / 900));
-    return Math.max(6, Math.min(est * 2 + 4, est + 16));
+    return Math.max(6, est * 2 + 4);
   }
 
   function settlePageCount(count) {
@@ -1596,6 +1608,38 @@
     return jumpToElement(el);
   }
 
+  /** 0-based CSS page of a fragment, or -1 when the heading is not in this spine. */
+  function pageForFragment(fragment) {
+    var el = findFragmentTarget(fragment);
+    if (!el) return -1;
+    if (!state.paginated || state.isCover) return 0;
+    var viewport = document.getElementById("books-page-viewport");
+    var stride = columnStride();
+    if (!viewport || stride <= 0) return -1;
+    var er = el.getBoundingClientRect();
+    var vr = viewport.getBoundingClientRect();
+    var left = er.left - vr.left + viewport.scrollLeft;
+    var page = Math.floor((left + 1) / stride);
+    var max = Math.max(0, (state.pageCount | 0) - 1);
+    if (page < 0) page = 0;
+    if (page > max) page = max;
+    return page;
+  }
+
+  function pagesForFragments(json) {
+    var ids = [];
+    try {
+      ids = JSON.parse(json || "[]") || [];
+    } catch (e) {
+      ids = [];
+    }
+    var out = [];
+    for (var i = 0; i < ids.length; i++) {
+      out.push(pageForFragment(ids[i]));
+    }
+    return out;
+  }
+
   /**
    * Handle an in-book <a href>. Returns true if the tap should NOT toggle chrome.
    * Intra-doc fragments are jumped locally; cross-spine / file links go to the host.
@@ -1842,6 +1886,12 @@
       if (!frag) return false;
       state.wantedFragment = frag;
       return tryApplyWantedNav();
+    },
+    pageForFragment: function (fragment) {
+      return pageForFragment(fragment || "");
+    },
+    pagesForFragments: function (json) {
+      return pagesForFragments(json);
     },
     jumpToBookmark: function (page, quote, start, end) {
       state.wantedBookmark = {
