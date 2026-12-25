@@ -47,6 +47,8 @@
     bookmarkAlign: null,
     /** True after image remasure (or no-image timeout) — safe to clamp wantedPage. */
     layoutSettled: false,
+    /** measurePages walks columns by changing scrollLeft; do not snap during that. */
+    allowViewportScroll: false,
   };
 
   /** Force selectable text; many EPUBs ship user-select:none. */
@@ -94,10 +96,15 @@
     "text-decoration-line:underline!important;text-decoration-style:solid!important;" +
     "text-decoration-color:currentColor!important;text-underline-offset:.18em!important;" +
     "text-decoration-thickness:.14em!important;padding:0;margin:0;}" +
-    /* Soft translucent selection tint (OEM handles stay; do not redraw). */
-    "::selection{background-color:rgba(80,160,220,.35)!important;color:inherit!important;" +
+    /* Native ::selection paints crooked full-width slabs in CSS columns after a
+     * handle drag (scrollLeft pages). Keep OEM handles; paint words ourselves. */
+    "::selection{background-color:transparent!important;color:inherit!important;" +
     "-webkit-text-fill-color:inherit!important;}" +
-    "::-moz-selection{background-color:rgba(80,160,220,.35)!important;color:inherit!important;}" +
+    "::-moz-selection{background-color:transparent!important;color:inherit!important;}" +
+    "#books-sel-paint{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;" +
+    "z-index:4;overflow:hidden;}" +
+    "#books-sel-paint .books-sel-rect{position:fixed;pointer-events:none;" +
+    "background-color:rgba(80,160,220,.35);border-radius:2px;}" +
     /* iBooks-style sticky cue when a note is attached to the highlight (≥24dp tap). */
     ".hl-note-bubble{display:inline-block;min-width:24px;min-height:24px;width:1.35em;height:1.35em;" +
     "margin-left:.18em;vertical-align:super;background:linear-gradient(145deg,#fff9c4 55%,#f5e27a);" +
@@ -214,6 +221,82 @@
     }
     if (hasActiveSelection()) return true;
     return false;
+  }
+
+  function ensureSelectionPaintHost() {
+    var host = document.getElementById("books-sel-paint");
+    if (host) return host;
+    host = document.createElement("div");
+    host.id = "books-sel-paint";
+    host.setAttribute("aria-hidden", "true");
+    (document.body || document.documentElement).appendChild(host);
+    return host;
+  }
+
+  function clearLiveSelectionPaint() {
+    var host = document.getElementById("books-sel-paint");
+    if (host) host.innerHTML = "";
+  }
+
+  /**
+   * Draw the live selection from Range.getClientRects(). Those boxes follow the
+   * words; Chromium's column ::selection wash does not, once the viewport is
+   * scrolled to a later page.
+   */
+  /**
+   * ColorOS WebView scrolls #books-page-viewport during a selection-handle drag
+   * even though overflow is hidden. pageIndex stays put, scrollLeft drifts, and
+   * getClientRects() then describe the wrong column. Snap back before painting.
+   */
+  function snapViewportToPage() {
+    if (state.allowViewportScroll) return;
+    if (!state.paginated || state.isCover) return;
+    var viewport = document.getElementById("books-page-viewport");
+    if (!viewport) return;
+    var stride = columnStride();
+    if (stride <= 0) return;
+    var target = Math.round((state.page | 0) * stride);
+    if (Math.abs(viewport.scrollLeft - target) > 0.5) {
+      viewport.scrollLeft = target;
+    }
+  }
+
+  function paintLiveSelection() {
+    snapViewportToPage();
+    var host = ensureSelectionPaintHost();
+    host.innerHTML = "";
+    if (!hasActiveSelection()) return;
+    var sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    var range = sel.getRangeAt(0);
+    var rects;
+    try {
+      rects = range.getClientRects();
+    } catch (e) {
+      return;
+    }
+    if (!rects || !rects.length) return;
+    var vw = window.innerWidth || 0;
+    var vh = window.innerHeight || 0;
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (!r || r.width < 1 || r.height < 1) continue;
+      // Drop boxes that belong to off-screen columns.
+      if (r.right <= 1 || r.left >= vw - 1) continue;
+      if (r.bottom <= 1 || r.top >= vh - 1) continue;
+      var left = Math.max(0, r.left);
+      var top = Math.max(0, r.top);
+      var right = Math.min(vw, r.right);
+      var bottom = Math.min(vh, r.bottom);
+      if (right - left < 1 || bottom - top < 1) continue;
+      var box = document.createElement("div");
+      box.className = "books-sel-rect";
+      box.style.left = left + "px";
+      box.style.top = top + "px";
+      box.style.width = right - left + "px";
+      box.style.height = bottom - top + "px";
+      host.appendChild(box);
+    }
   }
 
   /** Union of client rects for the active range — host parks the bubble here. */
@@ -373,6 +456,7 @@
     if (state.page === before) return;
     requestAnimationFrame(function () {
       var ok = extendSelectionAfterEdgeTurn(off, draggingEnd, x, y);
+      paintLiveSelection();
       if (ok) {
         state.lastSelJson = "";
         notifySelectionToHost();
@@ -659,16 +743,24 @@
     }
     viewport.appendChild(inner);
     document.body.appendChild(viewport);
+    viewport.addEventListener(
+      "scroll",
+      function () {
+        snapViewportToPage();
+      },
+      { passive: true }
+    );
   }
 
   function chromeInsetsCss() {
     var dpr = window.devicePixelRatio || 1;
-    // Host always passes matching 64dp gutters (stable across chrome show/hide).
+    // Host always passes fixed gutters (stable across chrome show/hide).
+    // Top stays short so the glass bar covers the first page lines.
     // Small CSS slack keeps subpixel / font metrics from peeking under overlays.
     var slack = 6;
     var top =
       state.chromeTopPx > 0
-        ? Math.max(22, Math.round(state.chromeTopPx / dpr) + slack)
+        ? Math.max(8, Math.round(state.chromeTopPx / dpr) + slack)
         : 22;
     var bottom =
       state.chromeBottomPx > 0
@@ -949,6 +1041,7 @@
       state.pageCount = Math.max(1, state.settledPageCount | 0);
       return;
     }
+    state.allowViewportScroll = true;
     viewport.scrollLeft = 0;
     void inner.offsetWidth;
     // Prefer viewport scrollWidth (column stride container). inner.scrollWidth alone
@@ -980,6 +1073,7 @@
       keepPage = state.wantedPage | 0;
     }
     state.page = Math.max(0, Math.min(state.pageCount - 1, keepPage));
+    state.allowViewportScroll = false;
     applyPageTransform();
     tryApplyWantedNav();
   }
@@ -1244,6 +1338,7 @@
       viewport.scrollLeft = target;
     }
     state.lastReadingPage = state.page;
+    paintLiveSelection();
   }
 
   function notifyHost() {
@@ -1615,6 +1710,7 @@
     clearSelection: function () {
       var s = window.getSelection();
       if (s) s.removeAllRanges();
+      clearLiveSelectionPaint();
       notifySelectionClearedToHost();
     },
     /**
@@ -1628,6 +1724,7 @@
       if (!loc) return null;
       var range = sel.getRangeAt(0).cloneRange();
       sel.removeAllRanges();
+      clearLiveSelectionPaint();
       // Do not notify host clear here — Compose may keep the color bubble open
       // for recolor (P0-3). selectionchange still fires; host can ignore briefly.
       state.lastSelJson = "";
@@ -1840,6 +1937,10 @@
     function (ev) {
       if (!ev.touches || !ev.touches.length) return;
       maybeEdgeTurnWhileSelecting(ev.touches[0].clientX, ev.touches[0].clientY);
+      if (hasActiveSelection()) {
+        snapViewportToPage();
+        paintLiveSelection();
+      }
     },
     { passive: true }
   );
@@ -1861,7 +1962,11 @@
       // here — it races the classifier and can collapse intentional multi-word ranges.
       // Active text selection / handle drag — never swipe page-turn or chrome-toggle.
       // Edge turns while selecting are handled on touchmove instead.
-      if (hasActiveSelection()) return;
+      if (hasActiveSelection()) {
+        snapViewportToPage();
+        paintLiveSelection();
+        return;
+      }
       if (dt > 600) return;
       // Long-press (≥350ms, mostly stationary): WebView is starting selection /
       // ActionMode. Do not treat lift as chrome tap (was flashing chrome).
@@ -1900,9 +2005,12 @@
     // empty selection during handle-drag / edge-turn does not flicker the panel.
     if (!hasActiveSelection()) {
       if (state.selEdgeHoldUntil && Date.now() < state.selEdgeHoldUntil) return;
+      clearLiveSelectionPaint();
       state.selNotifyTimer = setTimeout(notifySelectionClearedToHost, 80);
       return;
     }
+    snapViewportToPage();
+    paintLiveSelection();
     state.selNotifyTimer = setTimeout(notifySelectionToHost, 320);
   });
 

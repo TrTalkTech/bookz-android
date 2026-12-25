@@ -153,4 +153,67 @@ class TocPagesTest {
         val html = "<html><style>p{color:red}</style><script>x()</script><p>Привет&nbsp;мир</p></html>"
         assertEquals("Привет мир", TocPages.plainTextFromHtml(html))
     }
+
+    @Test
+    fun fragmentIdsSkipInBookContentsAndSeparateEarlyChapters() {
+        val html = """
+            <html><body>
+            <h1>Начать чтение</h1>
+            <p><a href="#введение">Введение</a></p>
+            <p><a href="#1">1</a></p>
+            <p><a href="#готовы-к-восстанию">Готовы к восстанию</a></p>
+            <p><a href="#эпилог">Эпилог</a></p>
+            <h1 id="введение">Введение</h1>
+            <p>${"текст введения ".repeat(40)}</p>
+            <h1 id="1">1</h1>
+            <h2 id="готовы-к-восстанию">Готовы к восстанию</h2>
+            <p>${"текст главы ".repeat(40)}</p>
+            <h1 id="эпилог">Эпилог</h1>
+            <p>конец</p>
+            </body></html>
+        """.trimIndent()
+        val plain = TocPages.plainTextFromHtml(html)
+        val toc = listOf(
+            TocEntry("Введение", 0, "введение"),
+            TocEntry("1 Готовы к восстанию", 0, "1"),
+            TocEntry("Эпилог", 0, "эпилог"),
+        )
+        val anchors = TocPages.locateAnchors(toc, listOf(plain), listOf(html))
+        assertTrue(anchors[0].charOffset > 0)
+        assertTrue(anchors[1].charOffset > anchors[0].charOffset)
+        assertTrue(anchors[2].charOffset > anchors[1].charOffset)
+        assertTrue(plain.substring(anchors[0].charOffset).startsWith("Введение"))
+        val counts = intArrayOf(40)
+        val pages = TocPages.startPages(toc, counts, anchors)
+        assertTrue(pages[0] > 1)
+        assertTrue(pages[1] > pages[0])
+        assertTrue(pages[2] > pages[1])
+        assertEquals(-1, TocPages.currentIndexByPage(pages, 1))
+        assertEquals(0, TocPages.currentIndexByPage(pages, pages[0]))
+        assertEquals(1, TocPages.currentIndexByPage(pages, pages[1]))
+        assertEquals(2, TocPages.currentIndexByPage(pages, pages[2]))
+    }
+
+    @Test
+    fun headingFallbackFindsNumberedChapterWhenFragmentMissing() {
+        val html = """
+            <html><body>
+            <p>Введение 1 Готовы к восстанию Эпилог</p>
+            <h1 id="введение">Введение</h1>
+            <p>Это не книга об Украине.</p>
+            <h1 id="1">1</h1>
+            <h2 id="готовы-к-восстанию">Готовы к восстанию</h2>
+            <p>глава</p>
+            </body></html>
+        """.trimIndent()
+        val plain = TocPages.plainTextFromHtml(html)
+        val toc = listOf(
+            TocEntry("Введение", 0),
+            TocEntry("1 Готовы к восстанию", 0),
+        )
+        val anchors = TocPages.locateAnchors(toc, listOf(plain), listOf(html))
+        assertTrue(anchors[0].charOffset > 0)
+        assertTrue(anchors[1].charOffset > anchors[0].charOffset)
+        assertTrue(plain.substring(anchors[1].charOffset).startsWith("1 Готовы"))
+    }
 }

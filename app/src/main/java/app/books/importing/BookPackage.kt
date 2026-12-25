@@ -6,6 +6,7 @@ import java.io.File
 data class TocEntry(
     val title: String,
     val spineIndex: Int,
+    val fragment: String? = null,
 )
 
 data class ImportedBook(
@@ -34,7 +35,12 @@ data class BookPackageMeta(
         append("  \"toc\": [\n")
         toc.forEachIndexed { i, e ->
             append("    {\"title\": ").append(q(e.title))
-            append(", \"spineIndex\": ").append(e.spineIndex).append("}")
+            append(", \"spineIndex\": ").append(e.spineIndex)
+            val fragment = e.fragment?.takeIf { it.isNotBlank() }
+            if (fragment != null) {
+                append(", \"fragment\": ").append(q(fragment))
+            }
+            append("}")
             if (i < toc.lastIndex) append(",")
             append("\n")
         }
@@ -54,13 +60,21 @@ data class BookPackageMeta(
             val toc = Regex(
                 """\{[^{}]*"title"\s*:\s*"((?:\\.|[^"\\])*)"[^{}]*"spineIndex"\s*:\s*(\d+)[^{}]*\}""",
             ).findAll(raw).map {
-                TocEntry(unescape(it.groupValues[1]), it.groupValues[2].toInt())
+                TocEntry(
+                    unescape(it.groupValues[1]),
+                    it.groupValues[2].toInt(),
+                    fragmentField(it.value),
+                )
             }.toList().ifEmpty {
                 // alternate key order
                 Regex(
                     """\{[^{}]*"spineIndex"\s*:\s*(\d+)[^{}]*"title"\s*:\s*"((?:\\.|[^"\\])*)"[^{}]*\}""",
                 ).findAll(raw).map {
-                    TocEntry(unescape(it.groupValues[2]), it.groupValues[1].toInt())
+                    TocEntry(
+                        unescape(it.groupValues[2]),
+                        it.groupValues[1].toInt(),
+                        fragmentField(it.value),
+                    )
                 }.toList()
             }
             val language = stringField(raw, "language")
@@ -81,6 +95,9 @@ data class BookPackageMeta(
             val m = Regex(""""$name"\s*:\s*"((?:\\.|[^"\\])*)"""").find(json) ?: return null
             return unescape(m.groupValues[1])
         }
+
+        private fun fragmentField(json: String): String? =
+            stringField(json, "fragment")?.takeIf { it.isNotBlank() }
 
         private fun stringArrayField(json: String, name: String): List<String> {
             val m = Regex(""""$name"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL).find(json)

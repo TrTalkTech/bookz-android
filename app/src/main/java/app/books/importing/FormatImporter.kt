@@ -610,9 +610,17 @@ class FormatImporter {
                     ?: hrefToSpineIndex[decoded.substringAfterLast('/')]
                     ?: hrefToSpineIndex[resolved.substringAfterLast('/')]
                     ?: return@forEach
-                out += TocEntry(label, idx)
+                out += TocEntry(label, idx, fragmentFromHref(rawHref))
             }
         return out.distinctBy { it.spineIndex to it.title }
+    }
+
+    private fun fragmentFromHref(href: String): String? {
+        val raw = href.substringAfter('#', missingDelimiterValue = "").substringBefore('?').trim()
+        if (raw.isEmpty()) return null
+        return runCatching { java.net.URLDecoder.decode(raw, Charsets.UTF_8.name()) }
+            .getOrDefault(raw)
+            .takeIf { it.isNotBlank() }
     }
 
     private fun unescapeXml(raw: String): String =
@@ -632,12 +640,13 @@ class FormatImporter {
             val label = Regex("(?is)<text[^>]*>(.*?)</text>").find(chunk)
                 ?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim()
                 ?.ifBlank { null } ?: return@forEach
-            val src = Regex("""(?is)<content[^>]+src\s*=\s*"([^"]+)"""")
-                .find(chunk)?.groupValues?.get(1)?.substringBefore('#') ?: return@forEach
+            val srcRaw = Regex("""(?is)<content[^>]+src\s*=\s*"([^"]+)"""")
+                .find(chunk)?.groupValues?.get(1) ?: return@forEach
+            val src = srcRaw.substringBefore('#')
             val idx = hrefToSpineIndex[src]
                 ?: hrefToSpineIndex[src.substringAfterLast('/')]
                 ?: return@forEach
-            out += TocEntry(label, idx)
+            out += TocEntry(label, idx, fragmentFromHref(srcRaw))
         }
         return out.distinctBy { it.spineIndex to it.title }
     }
