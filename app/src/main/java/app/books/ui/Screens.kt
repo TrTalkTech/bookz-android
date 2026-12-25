@@ -1,9 +1,11 @@
 package app.books.ui
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +62,8 @@ import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -128,6 +133,7 @@ import androidx.core.view.WindowCompat
 import android.app.Activity
 import android.content.Context.INPUT_METHOD_SERVICE
 import android.view.inputmethod.InputMethodManager
+import app.books.BuildConfig
 import app.books.data.BookEntity
 import app.books.data.BookLabels
 import app.books.data.BookStatus
@@ -2922,14 +2928,64 @@ fun SettingsScreen(vm: BooksViewModel, onBack: () -> Unit) {
             }
             item {
                 Spacer(Modifier.height(24.dp))
-                Text("About", fontWeight = FontWeight.SemiBold)
-                Text(
-                    "BookZ — личный офлайн-ридер. Только ваши файлы; приложение не обходит DRM.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                AboutSection()
             }
         }
+    }
+}
+
+@Composable
+private fun AboutSection() {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    SettingsAboutCard {
+        Text("О приложении", fontWeight = FontWeight.SemiBold)
+        Text("BookZ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "Читалка книг и аудиокниг",
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            "Только ваши файлы; приложение не обходит DRM.",
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        TextButton(onClick = {
+            openAboutUri(context, Intent.ACTION_VIEW, "https://laktapp.ru/apps/bookz.html")
+        }) { Text("Сайт — laktapp.ru/apps/bookz.html") }
+        TextButton(onClick = {
+            openAboutUri(context, Intent.ACTION_VIEW, "https://laktapp.ru/apps/bookz-privacy.html")
+        }) { Text("Конфиденциальность") }
+        TextButton(onClick = {
+            openAboutUri(context, Intent.ACTION_SENDTO, "mailto:support@laktapp.ru")
+        }) { Text("Email — support@laktapp.ru") }
+    }
+}
+
+private fun openAboutUri(context: Context, action: String, uri: String) {
+    try {
+        context.startActivity(Intent(action, Uri.parse(uri)))
+    } catch (_: ActivityNotFoundException) {
+    }
+}
+
+@Composable
+private fun SettingsAboutCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
     }
 }
 
