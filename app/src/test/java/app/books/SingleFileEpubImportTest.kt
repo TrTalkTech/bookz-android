@@ -30,6 +30,9 @@ class SingleFileEpubImportTest {
         assertThat(html).doesNotContain("alt=\"Обложка\"")
         assertThat(imported.meta.toc.map { it.title }).containsAtLeast("Введение", "Глава 1")
         assertThat(imported.meta.toc.map { it.title }).doesNotContain("Обложка")
+        assertThat(imported.meta.toc.map { it.fragment }).containsAtLeast("intro", "ch1")
+        val roundTrip = app.books.importing.BookPackageMeta.load(imported.packageDir)
+        assertThat(roundTrip.toc.map { it.fragment }).containsAtLeast("intro", "ch1")
     }
 
     @Test

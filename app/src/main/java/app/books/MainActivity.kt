@@ -37,6 +37,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,6 +47,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
@@ -68,12 +71,15 @@ import app.books.ui.BookmarksInboxScreen
 import app.books.ui.BooksViewModel
 import app.books.ui.HighlightsScreen
 import app.books.ui.LibraryScreen
+import app.books.ui.LocalBookZDarkTheme
+import app.books.ui.LocalReaderBackground
 import app.books.ui.MiniPlayerBar
 import app.books.ui.ReaderScreen
 import app.books.ui.ReadingNowScreen
 import app.books.ui.SettingsScreen
 import app.books.ui.persistMiniPlayerProgress
 import app.books.ui.rememberAudiobookSession
+import app.books.ui.resolveReaderCssTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -128,7 +134,25 @@ private fun BookZNav(vm: BooksViewModel) {
     val books by vm.books.collectAsState()
     val audioSession = rememberAudiobookSession(books)
     val onMainTab = route == null || route in roots
+    val onReader = route?.startsWith("reader/") == true
     val onPlayerScreen = route?.startsWith("audio/") == true
+    val appDark = LocalBookZDarkTheme.current
+    val settings = (LocalContext.current.applicationContext as BooksApp).settings
+    var readerBg by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(onReader) {
+        if (!onReader) readerBg = null
+    }
+    val scaffoldBg = if (onReader) {
+        readerBg ?: Color(
+            android.graphics.Color.parseColor(
+                app.books.reader.themeColors(
+                    resolveReaderCssTheme(settings.readerTheme, appDark),
+                ).bg,
+            ),
+        )
+    } else {
+        MaterialTheme.colorScheme.background
+    }
     val showMiniPlayer = MiniPlayerLogic.stripVisible(
         onMainTab = onMainTab,
         onPlayerScreen = onPlayerScreen,
@@ -165,7 +189,7 @@ private fun BookZNav(vm: BooksViewModel) {
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = scaffoldBg,
         contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
@@ -266,12 +290,14 @@ private fun BookZNav(vm: BooksViewModel) {
             }
             composable("reader/{bookId}") { back ->
                 val id = back.arguments?.getString("bookId") ?: return@composable
-                ReaderScreen(
-                    bookId = id,
-                    vm = vm,
-                    onBack = { nav.popBackStack() },
-                    onHighlights = { nav.navigate("highlights/$id") },
-                )
+                CompositionLocalProvider(LocalReaderBackground provides { readerBg = it }) {
+                    ReaderScreen(
+                        bookId = id,
+                        vm = vm,
+                        onBack = { nav.popBackStack() },
+                        onHighlights = { nav.navigate("highlights/$id") },
+                    )
+                }
             }
             composable("audio/{bookId}") { back ->
                 val id = back.arguments?.getString("bookId") ?: return@composable

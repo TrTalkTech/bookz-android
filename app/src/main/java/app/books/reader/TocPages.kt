@@ -173,13 +173,18 @@ object TocPages {
         return out.toString().trim()
     }
 
-    fun locateAnchors(toc: List<TocEntry>, spinePlain: List<String>): List<TocAnchor> {
+    fun locateAnchors(
+        toc: List<TocEntry>,
+        spinePlain: List<String>,
+        spineHtml: List<String> = emptyList(),
+    ): List<TocAnchor> {
         val searchFrom = IntArray(spinePlain.size.coerceAtLeast(1))
         return toc.map { entry ->
             val spine = entry.spineIndex
             val plain = spinePlain.getOrNull(spine).orEmpty()
+            val html = spineHtml.getOrNull(spine).orEmpty()
             val from = searchFrom.getOrElse(spine) { 0 }
-            val offset = findTitleOffset(plain, entry.title, from)
+            val offset = anchorOffset(entry, html, plain, from)
             if (spine in searchFrom.indices) {
                 searchFrom[spine] = (offset + 1).coerceAtMost(plain.length)
             }
@@ -187,17 +192,92 @@ object TocPages {
         }
     }
 
-    fun readSpinePlain(packageDir: File, spine: List<String>): List<String> =
+    /**
+     * Prefer the EPUB fragment id. Title search hits the in-book contents list
+     * first on single-file books, which maps every early chapter to page 1.
+     */
+    fun anchorOffset(entry: TocEntry, html: String, plain: String, fromIndex: Int = 0): Int {
+        val fragment = entry.fragment?.takeIf { it.isNotBlank() }
+        if (fragment != null && html.isNotEmpty()) {
+            plainOffsetForFragment(html, fragment)?.let { return it }
+        }
+        if (html.isNotEmpty()) {
+            headingOffsetForTitle(html, entry.title)?.let { return it }
+        }
+        return findTitleOffset(plain, entry.title, fromIndex)
+    }
+
+    fun plainOffsetForFragment(html: String, fragment: String): Int? {
+        val id = decodeFragment(fragment)
+        if (html.isEmpty() || id.isEmpty()) return null
+        val match = Regex(
+            """(?i)\b(?:id|xml:id|name)\s*=\s*["']${Regex.escape(id)}["']""",
+        ).find(html) ?: return null
+        val tagEnd = html.indexOf('>', match.range.last)
+        val cut = if (tagEnd >= 0) tagEnd + 1 else match.range.first
+        return plainOffset(html, cut)
+    }
+
+    private fun plainOffset(html: String, htmlIndex: Int): Int {
+        val prefix = plainTextFromHtml(html.substring(0, htmlIndex.coerceIn(0, html.length)))
+        val full = plainTextFromHtml(html)
+        var offset = prefix.length.coerceAtMost(full.length)
+        while (offset < full.length && full[offset].isWhitespace()) offset++
+        return offset
+    }
+
+    fun headingOffsetForTitle(html: String, title: String): Int? {
+        if (html.isEmpty() || title.isBlank()) return null
+        val headings = HEADING.findAll(html).toList()
+        if (headings.isEmpty()) return null
+        val want = foldLetters(title)
+        headings.forEach { match ->
+            val text = foldLetters(plainTextFromHtml(match.groupValues[2]))
+            if (text == want) {
+                return plainOffset(html, match.range.first)
+            }
+        }
+        val numbered = Regex("""^(\d+)\s+(.+)$""").find(want) ?: return null
+        val number = numbered.groupValues[1]
+        val rest = numbered.groupValues[2]
+        headings.forEachIndexed { index, match ->
+            val text = foldLetters(plainTextFromHtml(match.groupValues[2]))
+            if (text == number) {
+                val next = headings.getOrNull(index + 1)
+                val nextText = next?.let { foldLetters(plainTextFromHtml(it.groupValues[2])) }
+                if (nextText == rest) {
+                    return plainOffset(html, match.range.first)
+                }
+            }
+            if (text == rest) {
+                return plainOffset(html, match.range.first)
+            }
+        }
+        return null
+    }
+
+    private fun decodeFragment(fragment: String): String {
+        val trimmed = fragment.trim().removePrefix("#")
+        if (trimmed.isEmpty()) return ""
+        return runCatching { java.net.URLDecoder.decode(trimmed, Charsets.UTF_8.name()) }
+            .getOrDefault(trimmed)
+    }
+
+    private val HEADING = Regex("""(?is)<h([1-6])\b[^>]*>(.*?)</h\1>""")
+
+    fun readSpineHtml(packageDir: File, spine: List<String>): List<String> =
         spine.mapIndexed { i, rel ->
             val path = rel.ifBlank { "spine/%04d.html".format(i) }
             val file = File(packageDir, path)
-            val html = if (file.isFile) {
+            if (file.isFile) {
                 runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
             } else {
                 ""
             }
-            plainTextFromHtml(html)
         }
+
+    fun readSpinePlain(packageDir: File, spine: List<String>): List<String> =
+        readSpineHtml(packageDir, spine).map { plainTextFromHtml(it) }
 
     fun estimateSpinePageCounts(
         packageDir: File,
@@ -226,11 +306,12 @@ object TocPages {
             val anchors = toc.map { TocAnchor(0, 1) }
             return TocLayout(counts, plain, anchors)
         }
-        val plain = readSpinePlain(packageDir, spine)
+        val html = readSpineHtml(packageDir, spine)
+        val plain = html.map { plainTextFromHtml(it) }
         val cpp = charsPerPage(fontScale)
         val counts = IntArray(plain.size) { i ->
             Pagination.estimatePagesFromText(plain[i], cpp)
         }
-        return TocLayout(counts, plain, locateAnchors(toc, plain))
+        return TocLayout(counts, plain, locateAnchors(toc, plain, html))
     }
 }

@@ -36,6 +36,12 @@ class BookLabelsTest {
     }
 
     @Test
+    fun deleteBookDialogNamesTheBook() {
+        assertThat(BookLabels.deleteBookDialogBody("Точка кипения"))
+            .isEqualTo("«Точка кипения» пропадёт из библиотеки. Файл книги, закладки и заметки будут стёрты с телефона. Отменить это будет нельзя.")
+    }
+
+    @Test
     fun leavesCuratedTitlesAlone() {
         val book = BookEntity(
             id = "2",
@@ -50,5 +56,41 @@ class BookLabelsTest {
             addedAt = 0L,
         )
         assertThat(BookLabels.displayTitle(book)).isEqualTo("Учебная книга")
+    }
+
+    @Test
+    fun libraryFiltersSplitReadingBooksAudioAndFinished() {
+        val readingBook = BookEntity(
+            id = "r",
+            title = "Читаю книгу",
+            authors = "",
+            format = BookFormat.EPUB.name,
+            filePath = "",
+            packagePath = "",
+            coverPath = null,
+            contentHash = "r",
+            status = BookStatus.READING.name,
+            addedAt = 0L,
+        )
+        val audio = readingBook.copy(
+            id = "a",
+            title = "Аудио",
+            format = BookFormat.AUDIO.name,
+            contentHash = "a",
+        )
+        val finished = readingBook.copy(
+            id = "f",
+            title = "Готово",
+            status = BookStatus.FINISHED.name,
+            contentHash = "f",
+        )
+        assertThat(BookLabels.matchesLibraryFilter(readingBook, "ALL")).isTrue()
+        assertThat(BookLabels.matchesLibraryFilter(readingBook, "READING")).isTrue()
+        assertThat(BookLabels.matchesLibraryFilter(readingBook, "BOOK")).isTrue()
+        assertThat(BookLabels.matchesLibraryFilter(readingBook, "AUDIO")).isFalse()
+        assertThat(BookLabels.matchesLibraryFilter(audio, "AUDIO")).isTrue()
+        assertThat(BookLabels.matchesLibraryFilter(audio, "BOOK")).isFalse()
+        assertThat(BookLabels.matchesLibraryFilter(finished, "FINISHED")).isTrue()
+        assertThat(BookLabels.matchesLibraryFilter(finished, "READING")).isFalse()
     }
 }

@@ -7,10 +7,13 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +40,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -83,6 +89,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,6 +124,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import android.app.Activity
 import android.content.Context.INPUT_METHOD_SERVICE
 import android.view.inputmethod.InputMethodManager
 import app.books.data.BookEntity
@@ -358,16 +368,12 @@ fun LibraryScreen(
     val books by vm.books.collectAsState()
     var filter by remember { mutableStateOf("ALL") }
     var query by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<BookEntity?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importUri(uri)
     }
     val filtered = books.filter { book ->
-        val statusOk = when (filter) {
-            "READING" -> book.status == BookStatus.READING.name
-            "WANT" -> book.status == BookStatus.WANT.name
-            "FINISHED" -> book.status == BookStatus.FINISHED.name
-            else -> true
-        }
+        val statusOk = BookLabels.matchesLibraryFilter(book, filter)
         val q = query.trim()
         val textOk = q.isEmpty() ||
             book.title.contains(q, true) ||
@@ -437,15 +443,25 @@ fun LibraryScreen(
                     singleLine = true,
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("ALL" to "Все", "READING" to "Читаю", "WANT" to "Хочу", "FINISHED" to "Готово")
-                        .forEach { (id, label) ->
-                            FilterChip(
-                                selected = filter == id,
-                                onClick = { filter = id },
-                                label = { Text(label) },
-                            )
-                        }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        "ALL" to "Все",
+                        "READING" to "Читаю",
+                        "BOOK" to "Книга",
+                        "AUDIO" to "Аудио",
+                        "FINISHED" to "Готово",
+                    ).forEach { (id, label) ->
+                        CompactLibraryFilterChip(
+                            selected = filter == id,
+                            label = label,
+                            onClick = { filter = id },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 LazyColumn(
@@ -453,11 +469,33 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 88.dp),
                 ) {
                     items(filtered, key = { it.id }) { book ->
-                        BookRow(book, onOpen = { onOpenBook(book.id) })
+                        LibrarySwipeDeleteRow(onRequestDelete = { pendingDelete = book }) {
+                            BookRow(book, onOpen = { onOpenBook(book.id) })
+                        }
                     }
                 }
             }
         }
+    }
+
+    pendingDelete?.let { book ->
+        val title = BookLabels.displayTitle(book)
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Удалить книгу?") },
+            text = { Text(BookLabels.deleteBookDialogBody(title)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteBook(book.id)
+                        pendingDelete = null
+                    },
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Отмена") }
+            },
+        )
     }
 }
 
@@ -724,6 +762,36 @@ private fun CoverThumb(book: BookEntity, modifier: Modifier = Modifier, onClick:
 }
 
 @Composable
+private fun CompactLibraryFilterChip(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val background = if (selected) colors.secondaryContainer else colors.surface
+    val content = if (selected) colors.onSecondaryContainer else colors.onSurface
+    val border = if (selected) colors.secondaryContainer else colors.outline
+    Row(
+        Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(background)
+            .border(BorderStroke(1.dp, border), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            color = content,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
 private fun BookRow(book: BookEntity, onOpen: () -> Unit) {
     val audio = BookLabels.isAudio(book)
     val thumb = if (audio) Modifier.size(72.dp) else Modifier.size(64.dp, 96.dp)
@@ -784,8 +852,9 @@ fun ReaderScreen(
     // Always reserve the same gutters — even when bars are hidden — so toggle is
     // overlay-only. Chrome-off reading gutters used to reflow / re-paginate text.
     // Fixed dp reserves (not live onSizeChanged) keep contentH stable when bars
-    // first measure after chrome appears. Bottom matches top so reading inset is even.
-    val reserveTopPx = with(density) { 64.dp.roundToPx() }
+    // first measure after chrome appears. Top clears the running header and stays
+    // shorter than the glass bar, so page text runs under the bar.
+    val reserveTopPx = with(density) { 48.dp.roundToPx() }
     val reserveBottomPx = with(density) { 64.dp.roundToPx() }
     var pendingLocator by remember { mutableStateOf<TextLocator?>(null) }
     var selectionAnchor by remember { mutableStateOf<SelectionAnchor?>(null) }
@@ -850,11 +919,13 @@ fun ReaderScreen(
     val appDark = LocalBookZDarkTheme.current
     var theme by remember { mutableStateOf(settings.readerTheme) }
     val cssTheme = resolveReaderCssTheme(theme, appDark)
+    ReaderWindowChrome(cssTheme = cssTheme, appDark = appDark)
     var fontScale by remember { mutableFloatStateOf(settings.fontScale) }
     var lineHeight by remember { mutableFloatStateOf(settings.lineHeight) }
     var fontFamily by remember { mutableStateOf(settings.fontFamily) }
     var scrollMode by remember { mutableStateOf(settings.scrollMode) }
     val highlights by vm.highlightsFlow(bookId).collectAsState(initial = emptyList())
+    val bookmarks by vm.bookmarksFlow(bookId).collectAsState(initial = emptyList())
     var sessionStart by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var pagesTurned by remember { mutableIntStateOf(0) }
 
@@ -1172,8 +1243,13 @@ fun ReaderScreen(
             TocPages.currentIndex(m.toc, spineIndex)
         }
     }
-    val chapterTitle = m.toc.getOrNull(currentTocIndex)?.title
-        ?: chapterTitleFor(m, spineIndex)
+    val chapterTitle = if (currentTocIndex >= 0) {
+        m.toc.getOrNull(currentTocIndex)?.title
+    } else if (tocStartPages.isEmpty()) {
+        chapterTitleFor(m, spineIndex)
+    } else {
+        null
+    }
     val tocListState = rememberLazyListState()
     LaunchedEffect(showToc) {
         if (showToc && currentTocIndex >= 0) {
@@ -1538,11 +1614,17 @@ fun ReaderScreen(
             chapterTitle = chapterTitle,
             pageCountLabel = pageCountLabel,
             readerFg = readerFg,
+            cssTheme = cssTheme,
             progressPercent = b.progressPercent,
             scrollMode = scrollMode,
             pageIndex = pageInfo.pageIndex,
             pageCount = pageInfo.pageCount,
             bookmarkSavedFlash = bookmarkSavedFlash,
+            bookmarkActive = bookmarkSavedFlash || bookmarks.any { bm ->
+                val loc = TextLocator.parse(bm.locator) ?: return@any false
+                loc.spineIndex == spineIndex &&
+                    loc.resolvedPageIndex() == pageInfo.pageIndex
+            },
             highlightSavedFlash = highlightSavedFlash,
             scrubbing = scrubbing,
             scrubValue = scrubValue,
@@ -2185,6 +2267,7 @@ fun ReaderScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     val target = entry.spineIndex.coerceIn(0, m.spine.lastIndex)
+                                    val fragment = entry.fragment?.takeIf { it.isNotBlank() }
                                     val layout = tocLayout
                                     val within = if (layout != null) {
                                         val anchor = layout.anchors.getOrNull(index)
@@ -2203,14 +2286,24 @@ fun ReaderScreen(
                                     } else {
                                         0
                                     }
-                                    val sameSpine = target == spineIndex
-                                    spineIndex = target
-                                    pageInfo = ReaderPageInfo(within, 1, 0f)
-                                    if (within > 0 || sameSpine) {
-                                        goPageIndex = within
-                                        goPageToken += 1
-                                    } else {
+                                    if (target != spineIndex) {
+                                        spineIndex = target
+                                        pageInfo = ReaderPageInfo(within, 1, 0f)
+                                    }
+                                    if (!fragment.isNullOrBlank()) {
+                                        jumpFragment = fragment
+                                        jumpToken += 1
                                         goPageIndex = null
+                                    } else {
+                                        val sameSpine = target == spineIndex
+                                        spineIndex = target
+                                        pageInfo = ReaderPageInfo(within, 1, 0f)
+                                        if (within > 0 || sameSpine) {
+                                            goPageIndex = within
+                                            goPageToken += 1
+                                        } else {
+                                            goPageIndex = null
+                                        }
                                     }
                                     showToc = false
                                 }
@@ -2368,6 +2461,54 @@ fun HighlightsScreen(bookId: String, vm: BooksViewModel, onBack: () -> Unit, onJ
                 }
             }
         }
+    }
+}
+
+/** Library swipe left asks before delete; the row snaps back until the dialog confirms. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibrarySwipeDeleteRow(
+    onRequestDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val state = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.EndToStart -> {
+                    onRequestDelete()
+                    false
+                }
+                SwipeToDismissBoxValue.StartToEnd -> false
+                SwipeToDismissBoxValue.Settled -> true
+            }
+        },
+    )
+    SwipeToDismissBox(
+        state = state,
+        enableDismissFromStartToEnd = false,
+        backgroundContent = {
+            val end = state.targetValue == SwipeToDismissBoxValue.EndToStart
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (end) Color(0xFFC62828) else Color.Transparent)
+                    .padding(horizontal = 20.dp),
+            ) {
+                if (end) {
+                    Row(
+                        Modifier.align(Alignment.CenterEnd),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Удалить", color = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White)
+                    }
+                }
+            }
+        },
+    ) {
+        content()
     }
 }
 
@@ -2620,6 +2761,17 @@ fun SettingsScreen(vm: BooksViewModel, onBack: () -> Unit) {
                     valueRange = 5f..60f,
                     steps = 10,
                 )
+                Spacer(Modifier.height(8.dp))
+                var fontScale by remember { mutableFloatStateOf(settings.fontScale) }
+                Text("Размер текста: ${(fontScale * 100).toInt()}%")
+                Slider(
+                    value = fontScale,
+                    onValueChange = {
+                        fontScale = it
+                        settings.fontScale = it
+                    },
+                    valueRange = 0.8f..1.8f,
+                )
             }
             item {
                 Text("Распознавание аудиозакладок (ASR)", fontWeight = FontWeight.SemiBold)
@@ -2789,11 +2941,13 @@ private fun BoxScope.ReaderChromeOverlays(
     chapterTitle: String?,
     pageCountLabel: String,
     readerFg: Color,
+    cssTheme: String,
     progressPercent: Float,
     scrollMode: Boolean,
     pageIndex: Int,
     pageCount: Int,
     bookmarkSavedFlash: Boolean,
+    bookmarkActive: Boolean,
     highlightSavedFlash: String?,
     scrubbing: Boolean,
     scrubValue: Float,
@@ -2805,144 +2959,197 @@ private fun BoxScope.ReaderChromeOverlays(
     onScrub: (Float) -> Unit,
     onScrubFinished: () -> Unit,
 ) {
-    // Running header sits in the reserved top gutter. Tap chrome draws over it.
-    Column(
-        Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            title,
-            color = readerFg.copy(alpha = 0.72f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
-        )
-        if (authors.isNotBlank()) {
-            Text(
-                authors,
-                color = readerFg.copy(alpha = 0.5f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall,
-            )
+    // Running header sits in the reserved top gutter. Hide it before the glass
+    // capture so the panels do not keep a second sharp or shifted copy of the title.
+    val glass = readerGlassPalette(cssTheme)
+    val captureKey = listOf(cssTheme, pageIndex, pageCount, title, chapterTitle, bookmarkSavedFlash, highlightSavedFlash)
+    val view = LocalView.current
+    var backdrop by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var barsReady by remember { mutableStateOf(false) }
+    var panelsVisible by remember { mutableStateOf(false) }
+    val panelAppear by animateFloatAsState(
+        targetValue = if (panelsVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 520),
+        label = "readerGlassAppear",
+    )
+    LaunchedEffect(chrome, captureKey) {
+        if (!chrome) {
+            panelsVisible = false
+            delay(540)
+            barsReady = false
+            backdrop = null
+            return@LaunchedEffect
         }
+        panelsVisible = false
+        barsReady = false
+        backdrop = null
+        // Header and page cue are already hidden while chrome is on. Wait one
+        // frame so PixelCopy sees the page, not those labels.
+        delay(64)
+        val shot = captureReaderWindow(view)
+        backdrop = shot
+        barsReady = true
+        panelsVisible = true
     }
 
-    if (chrome) {
+    if (!chrome && panelAppear < 0.02f) {
         Column(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.88f))
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        title,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    if (!chapterTitle.isNullOrBlank() && chapterTitle != title) {
+            Text(
+                title,
+                color = readerFg.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            if (authors.isNotBlank()) {
+                Text(
+                    authors,
+                    color = readerFg.copy(alpha = 0.5f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+
+    if (barsReady && (panelsVisible || panelAppear > 0.02f)) {
+        ReaderGlassBar(
+            palette = glass,
+            backdrop = backdrop,
+            modifier = Modifier.align(Alignment.TopCenter),
+            appear = panelAppear,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = glass.content)
+                    }
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            chapterTitle,
-                            color = Color.White.copy(0.8f),
+                            title,
+                            color = glass.content,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (!chapterTitle.isNullOrBlank() && chapterTitle != title) {
+                            Text(
+                                chapterTitle,
+                                color = glass.contentMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onBookmark) {
+                        Icon(
+                            Icons.Default.Bookmark,
+                            contentDescription = "Закладка",
+                            tint = if (bookmarkActive) Color(0xFFE53935) else glass.content,
                         )
                     }
                 }
-                TextButton(onClick = onToc) {
-                    Text("Оглавление", color = Color.White)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onToc) {
+                        Text("Оглавление", color = glass.content)
+                    }
+                    TextButton(onClick = onHighlights) { Text("★", color = glass.content) }
+                    TextButton(onClick = onAa) { Text("Aa", color = glass.content) }
                 }
-                TextButton(onClick = onHighlights) { Text("★", color = Color.White) }
-                TextButton(onClick = onAa) { Text("Aa", color = Color.White) }
-                IconButton(onClick = onBookmark) {
-                    Icon(
-                        Icons.Default.Bookmark,
-                        contentDescription = "Закладка",
-                        tint = Color.White,
+                if (bookmarkSavedFlash) {
+                    Text(
+                        "Закладка сохранена",
+                        color = glass.contentMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(start = 56.dp, bottom = 4.dp),
+                    )
+                }
+                highlightSavedFlash?.let { flash ->
+                    Text(
+                        flash,
+                        color = glass.contentMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(start = 56.dp, bottom = 4.dp),
                     )
                 }
             }
-            if (bookmarkSavedFlash) {
-                Text(
-                    "Закладка сохранена",
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(start = 56.dp, bottom = 4.dp),
-                )
-            }
-            highlightSavedFlash?.let { flash ->
-                Text(
-                    flash,
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(start = 56.dp, bottom = 4.dp),
-                )
-            }
         }
 
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ReaderGlassBar(
+            palette = glass,
+            backdrop = backdrop,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            bottomGlow = true,
+            appear = panelAppear,
         ) {
-            ReaderPageChapterLine(
-                pageCountLabel = pageCountLabel,
-                chapterTitle = chapterTitle,
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-            if (!scrollMode && pageCount > 1) {
-                val maxPage = (pageCount - 1).coerceAtLeast(0)
-                Slider(
-                    value = if (scrubbing) scrubValue else pageIndex.toFloat(),
-                    onValueChange = { v ->
-                        onScrub(v)
-                    },
-                    onValueChangeFinished = onScrubFinished,
-                    valueRange = 0f..maxPage.toFloat(),
-                    steps = (pageCount - 2).coerceAtLeast(0),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                ReaderPageChapterLine(
+                    pageCountLabel = pageCountLabel,
+                    chapterTitle = chapterTitle,
+                    color = glass.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    "свайп ← → · ${progressPercent.toInt()}%",
-                    color = Color.White.copy(0.75f),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
-            } else {
-                Text(
-                    "${progressPercent.toInt()}% книги",
-                    color = Color.White.copy(0.75f),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
+                Spacer(Modifier.height(6.dp))
+                if (!scrollMode && pageCount > 1) {
+                    val maxPage = (pageCount - 1).coerceAtLeast(0)
+                    Slider(
+                        value = if (scrubbing) scrubValue else pageIndex.toFloat(),
+                        onValueChange = { v ->
+                            onScrub(v)
+                        },
+                        onValueChangeFinished = onScrubFinished,
+                        valueRange = 0f..maxPage.toFloat(),
+                        steps = (pageCount - 2).coerceAtLeast(0),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    )
+                    Text(
+                        "свайп ← → · ${progressPercent.toInt()}%",
+                        color = glass.contentMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                } else {
+                    Text(
+                        "${progressPercent.toInt()}% книги",
+                        color = glass.contentMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                }
             }
         }
-    } else {
+    }
+    if (!chrome && panelAppear < 0.02f) {
         ReaderPageChapterLine(
             pageCountLabel = pageCountLabel,
             chapterTitle = chapterTitle,
@@ -2993,6 +3200,37 @@ private fun ReaderPageChapterLine(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+        }
+    }
+}
+
+internal val LocalReaderBackground = staticCompositionLocalOf<(Color) -> Unit> { {} }
+
+@Composable
+private fun ReaderWindowChrome(cssTheme: String, appDark: Boolean) {
+    val readerBg = Color(
+        android.graphics.Color.parseColor(
+            app.books.reader.themeColors(cssTheme).bg,
+        ),
+    )
+    val onBackground = LocalReaderBackground.current
+    val barView = LocalView.current
+    SideEffect {
+        onBackground(readerBg)
+        val window = (barView.context as Activity).window
+        val lightBars = cssTheme != "night"
+        WindowCompat.getInsetsController(window, barView).apply {
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
+        }
+    }
+    DisposableEffect(appDark) {
+        onDispose {
+            val window = (barView.context as Activity).window
+            WindowCompat.getInsetsController(window, barView).apply {
+                isAppearanceLightStatusBars = !appDark
+                isAppearanceLightNavigationBars = !appDark
+            }
         }
     }
 }

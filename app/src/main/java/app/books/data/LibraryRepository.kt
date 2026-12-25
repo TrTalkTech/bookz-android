@@ -17,6 +17,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class LibraryRepository(private val context: Context) {
@@ -95,8 +96,33 @@ class LibraryRepository(private val context: Context) {
             val original = File(book.filePath)
             if (original.exists() && original.length() > first.length() * 4) return true
         }
+        // Nav fragments were dropped, so every early TOC row resolved to page 1.
+        if (book.format == BookFormat.EPUB.name &&
+            meta.toc.isNotEmpty() &&
+            meta.toc.all { it.fragment.isNullOrBlank() }
+        ) {
+            val original = File(book.filePath)
+            if (original.exists() && epubNavHasFragments(original)) return true
+        }
         return false
     }
+
+    private fun epubNavHasFragments(original: File): Boolean =
+        runCatching {
+            ZipFile(original).use { zip ->
+                zip.entries().asSequence().any { entry ->
+                    val name = entry.name.lowercase()
+                    val nav = name.endsWith("nav.xhtml") ||
+                        name.endsWith("nav.html") ||
+                        name.endsWith("toc.xhtml") ||
+                        name.endsWith(".ncx")
+                    if (!nav) return@any false
+                    zip.getInputStream(entry).bufferedReader().use { reader ->
+                        reader.readText().contains('#')
+                    }
+                }
+            }
+        }.getOrDefault(false)
 
     suspend fun importUri(uri: Uri, displayName: String? = null): BookEntity = withContext(Dispatchers.IO) {
         val name = displayName

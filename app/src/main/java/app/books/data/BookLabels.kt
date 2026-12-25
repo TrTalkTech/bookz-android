@@ -54,6 +54,18 @@ object BookLabels {
     fun libraryMeta(book: BookEntity): String =
         "${formatLabel(book.format)} · ${book.progressPercent.toInt()}% · ${statusLabel(book.status)}"
 
+    fun deleteBookDialogBody(title: String): String =
+        "«$title» пропадёт из библиотеки. Файл книги, закладки и заметки будут стёрты с телефона. Отменить это будет нельзя."
+
     fun isAudio(book: BookEntity): Boolean =
         book.format.equals(BookFormat.AUDIO.name, ignoreCase = true)
+
+    /** Library chips: ALL, READING, BOOK, AUDIO, FINISHED. */
+    fun matchesLibraryFilter(book: BookEntity, filter: String): Boolean = when (filter) {
+        "READING" -> book.status == BookStatus.READING.name
+        "FINISHED" -> book.status == BookStatus.FINISHED.name
+        "BOOK" -> !isAudio(book)
+        "AUDIO" -> isAudio(book)
+        else -> true
+    }
 }
