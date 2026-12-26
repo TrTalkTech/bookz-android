@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import java.io.File
 
@@ -38,6 +39,11 @@ fun PdfReaderView(
 ) {
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var dragAcc by remember { mutableFloatStateOf(0f) }
+    val hostView = LocalView.current
+    DisposableEffect(hostView) {
+        ReaderSystemGestureExclusion.apply(hostView)
+        onDispose { ReaderSystemGestureExclusion.clear(hostView) }
+    }
 
     DisposableEffect(pdfFile, pageIndex) {
         var renderer: PdfRenderer? = null

@@ -6,6 +6,7 @@ import app.books.data.ReadingQueueLogic
 import app.books.data.YearBookStat
 import app.books.data.YearReviewLogic
 import app.books.data.YearSummary
+import app.books.ui.yearReviewBanner
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import java.time.LocalDate
@@ -26,6 +27,13 @@ class YearReviewLogicTest {
         assertThat(YearReviewLogic.showClosedYearEntry(LocalDate.of(2027, 1, 1), summary)).isTrue()
         assertThat(YearReviewLogic.showClosedYearEntry(LocalDate.of(2027, 1, 31), summary)).isTrue()
         assertThat(YearReviewLogic.showClosedYearEntry(LocalDate.of(2027, 2, 1), summary)).isFalse()
+    }
+
+    @Test
+    fun liveBannerNamesTheYear() {
+        val live = emptySummary(2026).copy(totalMs = 60_000)
+        val banner = yearReviewBanner(LocalDate.of(2026, 12, 26), live, null)
+        assertThat(banner).isEqualTo("Итоги 2026" to 2026)
     }
 
     @Test

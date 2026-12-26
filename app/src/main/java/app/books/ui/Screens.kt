@@ -246,7 +246,7 @@ fun ReadingNowScreen(
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(18.dp))
                 val stripBooks = if (showQueueStrip) queuedBooks else continueBooks
                 if (stripBooks.isEmpty()) {
                     Text(
