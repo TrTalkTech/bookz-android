@@ -64,7 +64,7 @@ class BookPageIndexTest {
 
     @Test
     fun readerFooterUsesWholeBookHelpers() {
-        val screens = File("src/main/java/app/books/ui/Screens.kt").readText()
+        val screens = File("src/main/java/app/books/ui/ReaderScreen.kt").readText()
         assertThat(screens).contains("formatWholeBookPageLabel")
         assertThat(screens).contains("BookPageIndexer")
         assertThat(screens).contains("wholeBookPageNumber")

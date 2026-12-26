@@ -12,6 +12,9 @@ import app.books.data.BookEntity
 import app.books.data.BookStatus
 import app.books.data.HighlightEntity
 import app.books.data.ReadingNowStats
+import app.books.data.ReadingQueueEntity
+import app.books.data.YearSummary
+import app.books.data.YearSummaryEntity
 import app.books.reader.TextLocator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,6 +33,18 @@ class BooksViewModel(app: Application) : AndroidViewModel(app) {
     val books: StateFlow<List<BookEntity>> = repo.books.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
     )
+
+    val readingQueue: StateFlow<List<ReadingQueueEntity>> = repo.readingQueue.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+    )
+
+    val yearSummaries: StateFlow<List<YearSummaryEntity>> = repo.yearSummaries.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+    )
+
+    val liveYearSummary = MutableStateFlow<YearSummary?>(null)
+    val closedYearSummary = MutableStateFlow<YearSummary?>(null)
+    val archiveYears = MutableStateFlow<List<YearSummary>>(emptyList())
 
     val statusMessage = MutableStateFlow<String?>(null)
     /** After share/picker import: open this book once Nav consumes it. */
@@ -155,7 +170,37 @@ class BooksViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshReadingStats() = viewModelScope.launch {
         readingStats.value = repo.readingNowStats(settings.dailyGoalMinutes)
+        refreshYearReview()
     }
+
+    fun refreshYearReview() = viewModelScope.launch {
+        repo.freezeEndedYears()
+        val today = java.time.LocalDate.now()
+        liveYearSummary.value = repo.yearSummaryForDisplay(today.year, today)
+        closedYearSummary.value = repo.yearSummaryForDisplay(today.year - 1, today)
+        archiveYears.value = repo.archivedYears()
+    }
+
+    suspend fun yearSummary(year: Int): YearSummary? = repo.yearSummaryForDisplay(year)
+
+    fun enqueueBook(bookId: String) = viewModelScope.launch {
+        repo.enqueueBook(bookId)
+        statusMessage.value = "Добавлено в очередь чтения"
+    }
+
+    fun dequeueBook(bookId: String) = viewModelScope.launch {
+        repo.dequeueBook(bookId)
+    }
+
+    fun moveQueueBook(bookId: String, delta: Int) = viewModelScope.launch {
+        repo.moveQueueBook(bookId, delta)
+    }
+
+    fun reorderQueue(orderedIds: List<String>) = viewModelScope.launch {
+        repo.reorderQueue(orderedIds)
+    }
+
+    suspend fun nextQueueBookId(): String? = repo.nextQueueBookId()
 
     fun importUri(uri: Uri, name: String? = null) = importUris(listOf(uri), name)
 
@@ -225,11 +270,16 @@ class BooksViewModel(app: Application) : AndroidViewModel(app) {
         repo.saveProgress(bookId, locator, percent)
     }
 
-    fun recordSession(bookId: String, startedAt: Long, endedAt: Long, pagesDelta: Int = 0) =
-        viewModelScope.launch {
-            repo.recordReadingSession(bookId, startedAt, endedAt, pagesDelta)
-            refreshReadingStats()
-        }
+    fun recordSession(
+        bookId: String,
+        startedAt: Long,
+        endedAt: Long,
+        pagesDelta: Int = 0,
+        format: String? = "TEXT",
+    ) = viewModelScope.launch {
+        repo.recordReadingSession(bookId, startedAt, endedAt, pagesDelta, format = format)
+        refreshReadingStats()
+    }
 
     fun addHighlight(
         bookId: String,

@@ -18,6 +18,15 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE contentHash = :hash LIMIT 1")
     suspend fun findByHash(hash: String): BookEntity?
 
+    @Query("SELECT * FROM books")
+    suspend fun listAll(): List<BookEntity>
+
+    @Query("SELECT COUNT(*) FROM books WHERE addedAt >= :fromMs AND addedAt < :toMs")
+    suspend fun countAddedBetween(fromMs: Long, toMs: Long): Int
+
+    @Query("SELECT COUNT(*) FROM books WHERE status = :status")
+    suspend fun countByStatus(status: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(book: BookEntity)
 
@@ -92,6 +101,11 @@ interface ReadingSessionDao {
             "WHERE startedAt >= :fromMs AND startedAt < :toMs",
     )
     suspend fun sumDuration(fromMs: Long, toMs: Long): Long
+
+    @Query(
+        "SELECT * FROM reading_sessions WHERE startedAt >= :fromMs AND startedAt < :toMs",
+    )
+    suspend fun between(fromMs: Long, toMs: Long): List<ReadingSessionEntity>
 }
 
 @Dao
@@ -141,4 +155,57 @@ interface HighlightInboxDao {
         """,
     )
     suspend fun countCreatedBetween(fromMs: Long, toMs: Long): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM highlights
+        WHERE createdAt >= :fromMs AND createdAt < :toMs
+          AND comment IS NOT NULL AND TRIM(comment) != ''
+        """,
+    )
+    suspend fun countNotesBetween(fromMs: Long, toMs: Long): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM bookmarks
+        WHERE createdAt >= :fromMs AND createdAt < :toMs
+        """,
+    )
+    suspend fun countBookmarksBetween(fromMs: Long, toMs: Long): Int
+}
+
+@Dao
+interface YearSummaryDao {
+    @Query("SELECT * FROM year_summaries ORDER BY year DESC")
+    fun observeAll(): Flow<List<YearSummaryEntity>>
+
+    @Query("SELECT * FROM year_summaries ORDER BY year DESC")
+    suspend fun listAll(): List<YearSummaryEntity>
+
+    @Query("SELECT * FROM year_summaries WHERE year = :year")
+    suspend fun get(year: Int): YearSummaryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(row: YearSummaryEntity)
+}
+
+@Dao
+interface ReadingQueueDao {
+    @Query("SELECT * FROM reading_queue ORDER BY position ASC")
+    fun observeAll(): Flow<List<ReadingQueueEntity>>
+
+    @Query("SELECT * FROM reading_queue ORDER BY position ASC")
+    suspend fun listAll(): List<ReadingQueueEntity>
+
+    @Query("SELECT * FROM reading_queue WHERE bookId = :bookId")
+    suspend fun get(bookId: String): ReadingQueueEntity?
+
+    @Query("SELECT COALESCE(MAX(position), 0) FROM reading_queue")
+    suspend fun maxPosition(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: ReadingQueueEntity)
+
+    @Query("DELETE FROM reading_queue WHERE bookId = :bookId")
+    suspend fun delete(bookId: String)
 }

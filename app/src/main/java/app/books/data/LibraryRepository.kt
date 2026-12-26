@@ -27,6 +27,10 @@ class LibraryRepository(private val context: Context) {
 
     val books: Flow<List<BookEntity>> = db.books().observeAll()
 
+    val readingQueue: Flow<List<ReadingQueueEntity>> = db.readingQueue().observeAll()
+
+    val yearSummaries: Flow<List<YearSummaryEntity>> = db.yearSummaries().observeAll()
+
     fun highlights(bookId: String): Flow<List<HighlightEntity>> = db.highlights().observeForBook(bookId)
 
     fun bookmarks(bookId: String): Flow<List<BookmarkEntity>> = db.bookmarks().observeForBook(bookId)
@@ -434,6 +438,7 @@ class LibraryRepository(private val context: Context) {
         pagesDelta: Int = 0,
         minDurationMs: Long = 30_000L,
         dayThresholdMs: Long = 2 * 60_000L,
+        format: String? = null,
     ) {
         val duration = (endedAt - startedAt).coerceAtLeast(0L)
         if (duration < minDurationMs) return
@@ -446,6 +451,7 @@ class LibraryRepository(private val context: Context) {
                 endedAt = endedAt,
                 durationMs = duration,
                 pagesDelta = pagesDelta.coerceAtLeast(0),
+                format = format,
             ),
         )
         val zone = ZoneId.systemDefault()
@@ -542,6 +548,148 @@ class LibraryRepository(private val context: Context) {
             return "Сегодня уже ${formatDuration(today.totalMs)}"
         }
         return "Читайте спокойно — статистика появится сама"
+    }
+
+    suspend fun liveYearSummary(year: Int, zone: ZoneId = ZoneId.systemDefault()): YearSummary {
+        val (fromMs, toMs) = YearReviewLogic.yearBounds(year, zone)
+        val rows = db.dailyRollups().range("$year-01-01", "$year-12-31")
+        val sessions = db.readingSessions().between(fromMs, toMs)
+        val books = db.books().listAll().associateBy { it.id }
+        val durationByBook = sessions.groupBy { it.bookId }.mapValues { (_, list) -> list.sumOf { it.durationMs } }
+        val topBooks = YearReviewLogic.mergeDuplicateBooks(
+            durationByBook.entries
+                .sortedByDescending { it.value }
+                .map { (id, ms) ->
+                    val book = books[id]
+                    YearBookStat(
+                        id = id,
+                        title = book?.title ?: "Книга удалена",
+                        authors = book?.authors.orEmpty(),
+                        coverPath = book?.coverPath,
+                        durationMs = ms,
+                    )
+                },
+        )
+        val booksOpened = durationByBook.keys
+            .map { id ->
+                val book = books[id]
+                YearReviewLogic.bookMergeKey(book?.title ?: id, book?.authors.orEmpty())
+            }
+            .toSet()
+            .size
+        val monthMs = MutableList(12) { 0L }
+        rows.forEach { row ->
+            val month = runCatching { LocalDate.parse(row.date).monthValue }.getOrNull() ?: return@forEach
+            if (month in 1..12) monthMs[month - 1] += row.totalMs
+        }
+        val best = YearReviewLogic.bestDay(rows)
+        val includesAudio = sessions.any { it.format == BookFormat.AUDIO.name } ||
+            sessions.any { books[it.bookId]?.format == BookFormat.AUDIO.name }
+        return YearSummary(
+            year = year,
+            frozen = false,
+            totalMs = rows.sumOf { it.totalMs },
+            daysWithReading = rows.count { it.totalMs > 0L || it.pages > 0 },
+            streakDays = rows.count(YearReviewLogic::isStreakDay),
+            bestStreak = YearReviewLogic.bestStreakInYear(rows),
+            bestDayDate = best?.date,
+            bestDayPages = best?.pages ?: 0,
+            bestDayMs = best?.totalMs ?: 0L,
+            pages = rows.sumOf { it.pages },
+            sessions = if (sessions.isNotEmpty()) sessions.size else rows.sumOf { it.sessionCount },
+            booksOpened = booksOpened,
+            topBooks = topBooks,
+            highlights = db.highlightInbox().countCreatedBetween(fromMs, toMs),
+            notes = db.highlightInbox().countNotesBetween(fromMs, toMs),
+            bookmarks = db.highlightInbox().countBookmarksBetween(fromMs, toMs),
+            booksAdded = db.books().countAddedBetween(fromMs, toMs),
+            readingNow = db.books().countByStatus(BookStatus.READING.name),
+            monthMs = monthMs,
+            includesAudio = true,
+            minutesAccountingNote = YearReviewLogic.minutesNote(year),
+        )
+    }
+
+    suspend fun freezeEndedYears(today: LocalDate = LocalDate.now()) {
+        val existing = db.yearSummaries().listAll().map { it.year }.toSet()
+        val candidates = mutableSetOf<Int>()
+        db.dailyRollups().range("1970-01-01", "${today.year}-12-31").forEach { row ->
+            runCatching { LocalDate.parse(row.date).year }.getOrNull()?.let { candidates += it }
+        }
+        db.books().listAll().forEach { book ->
+            candidates += YearReviewLogic.localDateOf(book.addedAt, ZoneId.systemDefault()).year
+        }
+        for (year in YearReviewLogic.yearsToFreeze(today, existing, candidates)) {
+            val live = liveYearSummary(year)
+            if (!live.hasContent()) continue
+            db.yearSummaries().insert(
+                YearSummaryEntity(
+                    year = year,
+                    frozenAt = System.currentTimeMillis(),
+                    payload = YearReviewLogic.toJson(live.copy(frozen = true)),
+                    schema = YearReviewLogic.SCHEMA,
+                ),
+            )
+        }
+    }
+
+    suspend fun yearSummaryForDisplay(year: Int, today: LocalDate = LocalDate.now()): YearSummary? {
+        freezeEndedYears(today)
+        if (year < today.year) {
+            val frozen = db.yearSummaries().get(year) ?: return null
+            val summary = YearReviewLogic.fromJson(frozen.payload, frozen = true, frozenAt = frozen.frozenAt)
+            return summary.copy(topBooks = YearReviewLogic.mergeDuplicateBooks(summary.topBooks))
+        }
+        val live = liveYearSummary(year)
+        return live.takeIf { it.hasContent() }
+    }
+
+    suspend fun archivedYears(): List<YearSummary> {
+        freezeEndedYears()
+        return db.yearSummaries().listAll().map {
+            YearReviewLogic.fromJson(it.payload, frozen = true, frozenAt = it.frozenAt)
+        }
+    }
+
+    suspend fun enqueueBook(bookId: String) {
+        if (db.books().getById(bookId) == null) return
+        if (db.readingQueue().get(bookId) != null) return
+        db.readingQueue().upsert(
+            ReadingQueueEntity(bookId = bookId, position = ReadingQueueLogic.appendPosition(db.readingQueue().maxPosition())),
+        )
+    }
+
+    suspend fun dequeueBook(bookId: String) {
+        db.readingQueue().delete(bookId)
+        renumberQueue()
+    }
+
+    suspend fun moveQueueBook(bookId: String, delta: Int) {
+        val ids = db.readingQueue().listAll().map { it.bookId }
+        val next = ReadingQueueLogic.move(ids, bookId, delta)
+        writeQueueOrder(next)
+    }
+
+    suspend fun reorderQueue(orderedIds: List<String>) {
+        val current = db.readingQueue().listAll().map { it.bookId }
+        if (orderedIds.toSet() != current.toSet() || orderedIds.size != current.size) return
+        writeQueueOrder(orderedIds)
+    }
+
+    private suspend fun writeQueueOrder(ids: List<String>) {
+        ids.forEachIndexed { index, id ->
+            db.readingQueue().upsert(ReadingQueueEntity(bookId = id, position = index + 1))
+        }
+    }
+
+    suspend fun nextQueueBookId(): String? = db.readingQueue().listAll().firstOrNull()?.bookId
+
+    private suspend fun renumberQueue() {
+        db.readingQueue().listAll().forEachIndexed { index, row ->
+            if (row.position != index + 1) {
+                db.readingQueue().upsert(row.copy(position = index + 1))
+            }
+        }
     }
 }
 
