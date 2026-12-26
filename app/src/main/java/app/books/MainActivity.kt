@@ -243,6 +243,9 @@ private fun BookZNav(vm: BooksViewModel) {
                         vm = vm,
                         onOpenBook = { id -> openBook(id) },
                         onSettings = { nav.navigate("settings") },
+                        onOpenYear = { year -> nav.navigate("year/$year") },
+                        onOpenArchive = { nav.navigate("years") },
+                        onOpenQueue = { nav.navigate("queue") },
                     )
                 }
             }
@@ -333,6 +336,29 @@ private fun BookZNav(vm: BooksViewModel) {
                         }
                         nav.popBackStack()
                     },
+                )
+            }
+            composable("year/{year}") { back ->
+                val year = back.arguments?.getString("year")?.toIntOrNull() ?: return@composable
+                app.books.ui.YearReviewScreen(
+                    year = year,
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onOpenBook = { id -> openBook(id) },
+                )
+            }
+            composable("years") {
+                app.books.ui.YearArchiveScreen(
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onOpenYear = { year -> nav.navigate("year/$year") },
+                )
+            }
+            composable("queue") {
+                app.books.ui.ReadingQueueScreen(
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onOpenBook = { id -> openBook(id) },
                 )
             }
             composable("settings") {

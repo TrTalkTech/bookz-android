@@ -107,6 +107,33 @@ data class ReadingSessionEntity(
     val endedAt: Long,
     val durationMs: Long,
     val pagesDelta: Int = 0,
+    /** TEXT or AUDIO. Older rows stay null and still count toward daily minutes. */
+    val format: String? = null,
+)
+
+@Entity(tableName = "year_summaries")
+data class YearSummaryEntity(
+    @PrimaryKey val year: Int,
+    val frozenAt: Long,
+    val payload: String,
+    val schema: Int = 1,
+)
+
+@Entity(
+    tableName = "reading_queue",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("bookId"), Index("position")],
+)
+data class ReadingQueueEntity(
+    @PrimaryKey val bookId: String,
+    val position: Int,
 )
 
 @Entity(tableName = "daily_rollups")

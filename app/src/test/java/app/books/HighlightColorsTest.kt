@@ -97,7 +97,7 @@ class HighlightColorsTest {
 
     @Test
     fun readerScreenDismissesBubbleOnPageChangeAndDocksNoteAboveIme() {
-        val screens = File("src/main/java/app/books/ui/Screens.kt").readText()
+        val screens = File("src/main/java/app/books/ui/ReaderScreen.kt").readText()
         // F3/S15: page turn clears mark-edit pill.
         assertTrue(screens.contains("F3/S15"))
         assertTrue(screens.contains("info.pageIndex != pageInfo.pageIndex"))

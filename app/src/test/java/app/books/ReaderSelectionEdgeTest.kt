@@ -139,7 +139,7 @@ class ReaderSelectionEdgeTest {
             Regex("""onCreateInputConnection\([^)]*\):\s*InputConnection\?\s*=\s*null""")
                 .containsMatchIn(src),
         )
-        val screens = File("src/main/java/app/books/ui/Screens.kt").readText()
+        val screens = File("src/main/java/app/books/ui/ReaderScreen.kt").readText()
         assertTrue(screens.contains("noteImeAllowed"))
         assertTrue(screens.contains("suppressSelectionIme"))
         assertTrue(screens.contains("LocalSoftwareKeyboardController"))

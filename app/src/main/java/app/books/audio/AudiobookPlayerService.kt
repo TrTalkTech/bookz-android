@@ -22,6 +22,8 @@ import androidx.media3.session.MediaStyleNotificationHelper
 import app.books.BooksApp
 import app.books.MainActivity
 import app.books.R
+import app.books.data.BookFormat
+import kotlinx.coroutines.runBlocking
 
 /**
  * Media3 [MediaSessionService] for audiobooks.
@@ -35,6 +37,8 @@ class AudiobookPlayerService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private var sessionActivity: PendingIntent? = null
+    private val listeningClock = ListeningSessionClock()
+    private var activeBookId: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -56,6 +60,19 @@ class AudiobookPlayerService : MediaSessionService() {
             )
             // Tempo only; Media3 keeps pitch natural.
             p.setPlaybackSpeed(PlaybackSpeed.sanitize(BooksApp.instance.settings.playbackSpeed))
+            p.addListener(
+                object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        val bookId = activeBookId.ifBlank { p.currentMediaItem?.mediaId.orEmpty() }
+                        val now = System.currentTimeMillis()
+                        if (isPlaying && bookId.isNotBlank()) {
+                            listeningClock.onPlaying(bookId, now)?.let { flushListening(it) }
+                        } else {
+                            listeningClock.onStopped(now)?.let { flushListening(it) }
+                        }
+                    }
+                },
+            )
         }
         player = exo
         val pi = PendingIntent.getActivity(
@@ -73,6 +90,7 @@ class AudiobookPlayerService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val path = intent?.getStringExtra(EXTRA_PATH)
         val bookId = intent?.getStringExtra(EXTRA_BOOK_ID).orEmpty()
+        if (bookId.isNotBlank()) activeBookId = bookId
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: getString(R.string.app_name)
         val artist = intent?.getStringExtra(EXTRA_ARTIST)?.takeIf { it.isNotBlank() }
             ?: getString(R.string.app_name)
@@ -122,12 +140,28 @@ class AudiobookPlayerService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        listeningClock.onStopped(System.currentTimeMillis())?.let { flushListening(it) }
         session?.release()
         session = null
         player?.release()
         player = null
         sessionActivity = null
         super.onDestroy()
+    }
+
+    private fun flushListening(session: ListeningSessionClock.Session) {
+        if (!BooksApp.instance.isMainProcess) return
+        runCatching {
+            runBlocking {
+                BooksApp.instance.repository.recordReadingSession(
+                    bookId = session.bookId,
+                    startedAt = session.startedAt,
+                    endedAt = session.endedAt,
+                    pagesDelta = 0,
+                    format = BookFormat.AUDIO.name,
+                )
+            }
+        }
     }
 
     private fun ensureNotificationChannel() {
