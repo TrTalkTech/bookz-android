@@ -91,6 +91,9 @@ fun YearReviewScreen(
             }
             return@Scaffold
         }
+        val listedBooks = remember(s.topBooks, known) {
+            YearReviewLogic.visibleTopBooks(s.topBooks, known)
+        }
         LazyColumn(
             Modifier
                 .fillMaxSize()
@@ -102,11 +105,11 @@ fun YearReviewScreen(
             item { YearSummaryHeader(s) }
             item { YearMonthStrip(s.monthMs) }
             item { YearFactGrid(s) }
-            if (s.topBooks.isNotEmpty()) {
+            if (listedBooks.isNotEmpty()) {
                 item {
                     Text("Дольше всего", style = MaterialTheme.typography.titleMedium)
                 }
-                items(s.topBooks, key = { it.id + it.title }) { book ->
+                items(listedBooks, key = { it.id + it.title }) { book ->
                     YearBookRow(
                         book = book,
                         canOpen = book.id in known,

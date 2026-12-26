@@ -556,19 +556,20 @@ class LibraryRepository(private val context: Context) {
         val sessions = db.readingSessions().between(fromMs, toMs)
         val books = db.books().listAll().associateBy { it.id }
         val durationByBook = sessions.groupBy { it.bookId }.mapValues { (_, list) -> list.sumOf { it.durationMs } }
-        val topBooks = YearReviewLogic.mergeDuplicateBooks(
+        val topBooks = YearReviewLogic.visibleTopBooks(
             durationByBook.entries
                 .sortedByDescending { it.value }
-                .map { (id, ms) ->
-                    val book = books[id]
+                .mapNotNull { (id, ms) ->
+                    val book = books[id] ?: return@mapNotNull null
                     YearBookStat(
                         id = id,
-                        title = book?.title ?: "Книга удалена",
-                        authors = book?.authors.orEmpty(),
-                        coverPath = book?.coverPath,
+                        title = book.title,
+                        authors = book.authors,
+                        coverPath = book.coverPath,
                         durationMs = ms,
                     )
                 },
+            knownIds = books.keys,
         )
         val booksOpened = durationByBook.keys
             .map { id ->
@@ -638,7 +639,8 @@ class LibraryRepository(private val context: Context) {
         if (year < today.year) {
             val frozen = db.yearSummaries().get(year) ?: return null
             val summary = YearReviewLogic.fromJson(frozen.payload, frozen = true, frozenAt = frozen.frozenAt)
-            return summary.copy(topBooks = YearReviewLogic.mergeDuplicateBooks(summary.topBooks))
+            val knownIds = db.books().listAll().map { it.id }.toSet()
+            return summary.copy(topBooks = YearReviewLogic.visibleTopBooks(summary.topBooks, knownIds))
         }
         val live = liveYearSummary(year)
         return live.takeIf { it.hasContent() }

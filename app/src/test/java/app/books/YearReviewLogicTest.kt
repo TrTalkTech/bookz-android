@@ -94,6 +94,19 @@ class YearReviewLogicTest {
         assertThat(merged[1].title).isEqualTo("Зеленый свет")
     }
 
+    @Test
+    fun deletedBooksStayOutOfYearList() {
+        val visible = YearReviewLogic.visibleTopBooks(
+            listOf(
+                YearBookStat("gone", "Книга удалена", "", null, 480_000),
+                YearBookStat("live", "Зеленый свет", "Макконахи", null, 60_000),
+            ),
+            knownIds = setOf("live"),
+        )
+        assertThat(visible.map { it.id }).containsExactly("live")
+        assertThat(visible.map { it.title }).containsExactly("Зеленый свет")
+    }
+
     private fun emptySummary(year: Int) = YearSummary(
         year = year,
         frozen = false,

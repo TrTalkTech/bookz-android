@@ -111,6 +111,14 @@ object YearReviewLogic {
         return merged.values.sortedByDescending { it.durationMs }.take(limit)
     }
 
+    /** Keep year totals, but list only books that are still in the library. */
+    fun visibleTopBooks(
+        topBooks: List<YearBookStat>,
+        knownIds: Set<String>,
+        limit: Int = 5,
+    ): List<YearBookStat> =
+        mergeDuplicateBooks(topBooks.filter { it.id in knownIds }, limit)
+
     fun toJson(summary: YearSummary): String {
         val books = JSONArray()
         summary.topBooks.forEach { book ->
