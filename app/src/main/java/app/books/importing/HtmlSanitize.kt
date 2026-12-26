@@ -1,6 +1,15 @@
 package app.books.importing
 
 object HtmlSanitize {
+    /**
+     * FB2→EPUB converters often emit `<title/>`. XML treats that as empty,
+     * but WebView parses spine files as HTML, where `<title>` is not a void
+     * tag. The parser then swallows the rest of the chapter into `<title>`
+     * and the reader paints a blank page.
+     */
+    fun repairHtmlForWebView(html: String): String =
+        html.replace(Regex("(?is)<title(\\s[^>]*)?\\s*/>"), "<title$1></title>")
+
     fun stripScriptsAndRemote(html: String): String {
         var out = html
         out = out.replace(Regex("(?is)<script[^>]*>.*?</script>"), "")

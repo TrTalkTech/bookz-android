@@ -40,7 +40,6 @@ fun PdfReaderView(
     var dragAcc by remember { mutableFloatStateOf(0f) }
 
     DisposableEffect(pdfFile, pageIndex) {
-        var bmp: Bitmap? = null
         var renderer: PdfRenderer? = null
         var pfd: ParcelFileDescriptor? = null
         try {
@@ -49,19 +48,21 @@ fun PdfReaderView(
             val idx = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
             renderer.openPage(idx).use { page ->
                 val scale = 2
-                bmp = Bitmap.createBitmap(
+                val bmp = Bitmap.createBitmap(
                     (page.width * scale).coerceAtLeast(1),
                     (page.height * scale).coerceAtLeast(1),
                     Bitmap.Config.ARGB_8888,
                 )
-                page.render(bmp!!, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                // Keep the previous page bitmap alive until Compose has dropped it.
+                // Recycling in onDispose races BitmapPainter and crashes with
+                // "Canvas: trying to use a recycled bitmap".
+                bitmap = bmp
             }
-            bitmap = bmp
         } catch (_: Exception) {
             bitmap = null
         }
         onDispose {
-            bmp?.recycle()
             renderer?.close()
             pfd?.close()
         }
@@ -94,7 +95,7 @@ fun PdfReaderView(
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
-        if (bmp != null) {
+        if (bmp != null && !bmp.isRecycled) {
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "PDF стр. ${pageIndex + 1}",

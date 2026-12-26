@@ -727,6 +727,42 @@
   }
 
   /**
+   * FB2→EPUB exports wrap a whole chapter in one <span id="…"> that still
+   * contains block <p>/<div> children. The span stays display:inline, so
+   * column layout measures a huge unwrapped strip, paragraphs ignore the
+   * reader side padding, and lines overflow with words colliding.
+   */
+  function unwrapBlockSpans(root) {
+    if (!root) return;
+    var spans = Array.prototype.slice.call(root.children || []);
+    for (var i = 0; i < spans.length; i++) {
+      var span = spans[i];
+      if (!span || span.tagName !== "SPAN") continue;
+      var hasBlock = false;
+      for (var j = 0; j < span.children.length; j++) {
+        var tag = span.children[j].tagName;
+        if (
+          tag === "DIV" ||
+          tag === "P" ||
+          tag === "UL" ||
+          tag === "OL" ||
+          tag === "TABLE" ||
+          tag === "BLOCKQUOTE" ||
+          tag === "SECTION" ||
+          tag === "ARTICLE" ||
+          /^H[1-6]$/.test(tag)
+        ) {
+          hasBlock = true;
+          break;
+        }
+      }
+      if (!hasBlock) continue;
+      while (span.firstChild) root.insertBefore(span.firstChild, span);
+      root.removeChild(span);
+    }
+  }
+
+  /**
    * Structure:
    * body
    *   #books-page-viewport  (overflow hidden, 100vw x 100vh)
@@ -857,7 +893,8 @@
         side +
         "px!important;padding-right:" +
         side +
-        "px!important;box-sizing:border-box;}" +
+        "px!important;box-sizing:border-box;max-width:100%!important;}" +
+        "#books-page-inner > span{display:block!important;width:100%!important;}" +
         "img,svg,video,table{max-width:100%!important;height:auto!important;}" +
         "pre,code{white-space:pre-wrap!important;word-break:break-word!important;}" +
         CHAPTER_BREAK_CSS +
@@ -1392,6 +1429,7 @@
     // Detect cover before wrapping; also after wrap
     if (!state.isCover) {
       unwrapPager();
+      unwrapBlockSpans(document.body);
       // re-detect after unwrap
       state.isCover = detectCover();
     }
