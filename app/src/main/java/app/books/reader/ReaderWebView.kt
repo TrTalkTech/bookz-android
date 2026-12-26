@@ -162,6 +162,9 @@ fun ReaderWebView(
                 overScrollMode = android.view.View.OVER_SCROLL_NEVER
                 isLongClickable = true
                 isHapticFeedbackEnabled = true
+                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                    ReaderSystemGestureExclusion.apply(v)
+                }
                 val js = context.assets.open("reader_bridge.js").bufferedReader().readText()
                 setTag(R.id.books_callbacks, callbacks)
                 addJavascriptInterface(
@@ -353,6 +356,7 @@ fun ReaderWebView(
             val prev = web.getTag(R.id.books_chrome_key) as? ChromeKey
             web.setTag(R.id.books_chrome_key, key)
             web.setTag(R.id.books_callbacks, callbacks)
+            ReaderSystemGestureExclusion.apply(web)
             // Fresh snapshot for onPageFinished (factory closures go stale).
             web.setTag(R.id.books_highlights, highlights)
             web.setTag(R.id.books_spine_index, spineIndex)

@@ -396,7 +396,7 @@ fun YearArchiveScreen(
 
 fun yearReviewBanner(today: LocalDate, live: YearSummary?, closed: YearSummary?): Pair<String, Int>? {
     if (YearReviewLogic.showLiveEntry(today, live) && live != null) {
-        return "Итоги года" to live.year
+        return "Итоги ${live.year}" to live.year
     }
     if (YearReviewLogic.showClosedYearEntry(today, closed) && closed != null) {
         return "Итоги ${closed.year}" to closed.year
