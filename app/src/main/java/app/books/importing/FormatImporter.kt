@@ -89,7 +89,7 @@ class FormatImporter {
     fun detectFormat(bytes: ByteArray, displayName: String): BookFormat {
         val lower = displayName.lowercase()
         when {
-            lower.endsWith(".epub") -> {
+            lower.endsWith(".epub") || lower.endsWith(".ibooks") -> {
                 if (!isZip(bytes)) error("Повреждённый EPUB")
                 return BookFormat.EPUB
             }
@@ -103,6 +103,10 @@ class FormatImporter {
                 return BookFormat.PDF
             }
             AudioImporter.isAudioName(lower) -> return BookFormat.AUDIO
+        }
+        val unsupported = UNSUPPORTED_EXTENSIONS.firstOrNull { lower.endsWith(it) }
+        if (unsupported != null) {
+            error("Формат $unsupported не поддерживается")
         }
         return when {
             looksLikePdf(bytes) -> BookFormat.PDF
@@ -169,7 +173,12 @@ class FormatImporter {
 
     private fun importFb2(bytes: ByteArray, name: String, packageDir: File): Parsed {
         val xmlBytes = if (isZip(bytes)) extractSingleFb2FromZip(bytes) else bytes
-        val xml = EncodingDetect.decode(xmlBytes)
+        val decoded = EncodingDetect.decode(xmlBytes)
+        val assetsDir = File(packageDir, "assets").apply { mkdirs() }
+        // Calibre PDF→FB2 files keep hundreds of base64 images in <binary> blocks.
+        // Holding those payloads in the working XML makes regex scans fail and can
+        // push a 20 MB string into WebView, which the emulator kills for memory.
+        val (xml, imageAssets) = extractFb2Binaries(decoded, assetsDir)
         val title = Regex("(?is)<book-title[^>]*>(.*?)</book-title>").find(xml)
             ?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim()
             ?.ifBlank { null }
@@ -185,27 +194,21 @@ class FormatImporter {
 
         val coverId = Regex("""(?is)<coverpage>.*?<image[^>]+(?:l:href|href)\s*=\s*"#?([^"]+)"""")
             .find(xml)?.groupValues?.get(1)
-        var coverBytes: ByteArray? = null
-        if (coverId != null) {
-            val bin = Regex(
-                """(?is)<binary[^>]*id\s*=\s*"${Regex.escape(coverId)}"[^>]*>(.*?)</binary>""",
-            ).find(xml)?.groupValues?.get(1)?.replace(Regex("\\s+"), "")
-            if (!bin.isNullOrBlank()) {
-                coverBytes = runCatching { java.util.Base64.getDecoder().decode(bin) }.getOrNull()
-            }
+        val coverBytes = coverId?.let { id ->
+            imageAssets[id]?.let { asset -> File(assetsDir, asset).takeIf { it.exists() }?.readBytes() }
         }
 
-        val sectionRegex = Regex("(?is)<section\\b[^>]*>(.*?)</section>")
-        val sections = sectionRegex.findAll(xml).map { it.groupValues[1] }.toList()
+        val body = extractFb2Body(xml)
+        val sections = topLevelFb2Sections(body)
         val chapterHtml = if (sections.isEmpty()) {
-            listOf(title to extractFb2BodyHtml(xml))
+            listOf(title to extractFb2BodyHtml(body, imageAssets))
         } else {
             sections.mapIndexed { index, sectionXml ->
                 val secTitle = Regex("(?is)<title[^>]*>(.*?)</title>").find(sectionXml)
                     ?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim()
                     ?.ifBlank { null }
                     ?: "Глава ${index + 1}"
-                secTitle to extractFb2BodyHtml("<body>$sectionXml</body>")
+                secTitle to extractFb2BodyHtml(sectionXml, imageAssets)
             }
         }
 
@@ -243,9 +246,103 @@ class FormatImporter {
         )
     }
 
-    private fun extractFb2BodyHtml(xml: String): String {
-        val body = Regex("(?is)<body[^>]*>(.*?)</body>").find(xml)?.groupValues?.get(1) ?: xml
-        var html = body
+    private fun extractFb2Binaries(xml: String, assetsDir: File): Pair<String, Map<String, String>> {
+        val assets = linkedMapOf<String, String>()
+        val out = StringBuilder(xml.length.coerceAtMost(1_000_000))
+        var i = 0
+        while (i < xml.length) {
+            val start = xml.indexOf("<binary", i, ignoreCase = true)
+            if (start < 0) {
+                out.append(xml, i, xml.length)
+                break
+            }
+            out.append(xml, i, start)
+            val tagEnd = xml.indexOf('>', start)
+            val close = if (tagEnd >= 0) xml.indexOf("</binary>", tagEnd, ignoreCase = true) else -1
+            if (tagEnd < 0 || close < 0) {
+                out.append(xml, start, xml.length)
+                break
+            }
+            val tag = xml.substring(start, tagEnd + 1)
+            val id = Regex("""(?i)\bid\s*=\s*"([^"]+)"""").find(tag)?.groupValues?.get(1)
+            val ctype = Regex("""(?i)\bcontent-type\s*=\s*"([^"]+)"""").find(tag)
+                ?.groupValues?.get(1).orEmpty()
+            if (!id.isNullOrBlank()) {
+                val ext = when {
+                    ctype.contains("png", ignoreCase = true) -> "png"
+                    ctype.contains("gif", ignoreCase = true) -> "gif"
+                    ctype.contains("webp", ignoreCase = true) -> "webp"
+                    else -> "jpg"
+                }
+                val safe = id.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "img" } + ".$ext"
+                val payload = xml.substring(tagEnd + 1, close).replace(Regex("\\s+"), "")
+                val decoded = runCatching { java.util.Base64.getDecoder().decode(payload) }.getOrNull()
+                if (decoded != null && decoded.isNotEmpty()) {
+                    File(assetsDir, safe).writeBytes(decoded)
+                    assets[id] = safe
+                }
+            }
+            i = close + "</binary>".length
+        }
+        return out.toString() to assets
+    }
+
+    private fun extractFb2Body(xml: String): String {
+        val open = xml.indexOf("<body", ignoreCase = true)
+        if (open < 0) return xml
+        val openEnd = xml.indexOf('>', open)
+        if (openEnd < 0) return xml
+        val close = xml.lastIndexOf("</body>", ignoreCase = true)
+        if (close <= openEnd) return xml.substring(openEnd + 1)
+        return xml.substring(openEnd + 1, close)
+    }
+
+    private fun topLevelFb2Sections(body: String): List<String> {
+        val sections = mutableListOf<String>()
+        var i = 0
+        while (i < body.length) {
+            val start = indexOfFb2SectionOpen(body, i) ?: break
+            val openEnd = body.indexOf('>', start)
+            if (openEnd < 0) break
+            var depth = 1
+            var cursor = openEnd + 1
+            var close = -1
+            while (cursor < body.length && depth > 0) {
+                val nextOpen = indexOfFb2SectionOpen(body, cursor)
+                val nextClose = body.indexOf("</section>", cursor, ignoreCase = true)
+                if (nextClose < 0) break
+                if (nextOpen != null && nextOpen < nextClose) {
+                    depth++
+                    val nestedEnd = body.indexOf('>', nextOpen)
+                    cursor = if (nestedEnd >= 0) nestedEnd + 1 else nextOpen + 8
+                } else {
+                    depth--
+                    if (depth == 0) close = nextClose
+                    cursor = nextClose + "</section>".length
+                }
+            }
+            if (close < 0) break
+            sections += body.substring(openEnd + 1, close)
+            i = close + "</section>".length
+        }
+        return sections
+    }
+
+    private fun indexOfFb2SectionOpen(xml: String, from: Int): Int? {
+        var i = from
+        while (i < xml.length) {
+            val at = xml.indexOf("<section", i, ignoreCase = true)
+            if (at < 0) return null
+            val after = at + "<section".length
+            val ch = xml.getOrNull(after)
+            if (ch == null || ch == '>' || ch.isWhitespace() || ch == '/') return at
+            i = after
+        }
+        return null
+    }
+
+    private fun extractFb2BodyHtml(xml: String, imageAssets: Map<String, String> = emptyMap()): String {
+        var html = xml
             .replace(Regex("(?is)<title[^>]*>"), "<h2>")
             .replace(Regex("(?is)</title>"), "</h2>")
             .replace(Regex("(?is)<empty-line\\s*/>"), "<br/>")
@@ -255,7 +352,12 @@ class FormatImporter {
             .replace(Regex("(?is)</strong>"), "</strong>")
         html = html.replace(Regex("(?is)</?section[^>]*>"), "")
         html = html.replace(Regex("(?is)</?epigraph[^>]*>"), "")
-        html = html.replace(Regex("(?is)<image[^/]*/>"), "")
+        html = Regex("""(?is)<image\b[^>]*/?>""").replace(html) { match ->
+            val href = Regex("""(?i)(?:l:href|href)\s*=\s*"#?([^"]+)"""")
+                .find(match.value)?.groupValues?.get(1)
+            val asset = href?.let { imageAssets[it] }
+            if (asset != null) """<img alt="" src="../assets/$asset"/>""" else ""
+        }
         return HtmlSanitize.stripScriptsAndRemote(html)
     }
 
@@ -297,16 +399,14 @@ class FormatImporter {
                     .filter { it.isNotEmpty() }
                     .toList()
 
-                val manifest = Regex("""(?is)<item\b([^>]+)/?>""")
-                    .findAll(opfXml).associate { match ->
+                val manifest = OPF_ITEM.findAll(opfXml).associate { match ->
                         val attrs = match.groupValues[1]
                         val id = attr(attrs, "id") ?: return@associate "" to ""
                         val href = attr(attrs, "href") ?: return@associate id to ""
                         id to href
                     }.filterKeys { it.isNotBlank() }
 
-                val spineIds = Regex("""(?is)<itemref\b([^>]+)/?>""")
-                    .findAll(opfXml)
+                val spineIds = OPF_ITEMREF.findAll(opfXml)
                     .mapNotNull { attr(it.groupValues[1], "idref") }
                     .toList()
                 require(spineIds.isNotEmpty()) { "EPUB без spine" }
@@ -389,7 +489,7 @@ class FormatImporter {
                 }
 
                 fun rewriteDoc(html: String, docHref: String): String {
-                    var out = HtmlSanitize.stripScriptsAndRemote(html)
+                    var out = HtmlSanitize.repairHtmlForWebView(HtmlSanitize.stripScriptsAndRemote(html))
                     out = rewriteHtmlRefs(out) { ref ->
                         val target = resolveRelative(docHref, ref)
                         // Defer chapter/footnote document links — rewritten to spine paths
@@ -436,7 +536,7 @@ class FormatImporter {
                     val href = manifest[id] ?: return@forEachIndexed
                     val entryPath = resolve(href)
                     val data = readZip(entryPath) ?: readZip(href) ?: return@forEachIndexed
-                    var html = data.toString(Charsets.UTF_8)
+                    var html = HtmlSanitize.repairHtmlForWebView(data.toString(Charsets.UTF_8))
                     html = rewriteDoc(html, href)
                     val rel = "spine/%04d.html".format(index)
                     File(packageDir, rel).writeText(html, Charsets.UTF_8)
@@ -570,7 +670,7 @@ class FormatImporter {
     }
 
     private fun findNavHref(opfXml: String, manifest: Map<String, String>): String? {
-        Regex("""(?is)<item\b([^>]+)/?>""").findAll(opfXml).forEach { match ->
+        OPF_ITEM.findAll(opfXml).forEach { match ->
             val attrs = match.groupValues[1]
             val props = attr(attrs, "properties").orEmpty()
             if (props.split(Regex("\\s+")).any { it.equals("nav", ignoreCase = true) }) {
@@ -634,13 +734,13 @@ class FormatImporter {
 
     private fun parseNcx(ncx: String, hrefToSpineIndex: Map<String, Int>): List<TocEntry> {
         val out = mutableListOf<TocEntry>()
-        val navPoints = Regex("(?is)<navPoint\\b[^>]*>(.*?)</navPoint>").findAll(ncx)
+        val navPoints = Regex("(?is)<(?:[\\w.-]+:)?navPoint\\b[^>]*>(.*?)</(?:[\\w.-]+:)?navPoint>").findAll(ncx)
         navPoints.forEach { np ->
             val chunk = np.groupValues[1]
-            val label = Regex("(?is)<text[^>]*>(.*?)</text>").find(chunk)
+            val label = Regex("(?is)<(?:[\\w.-]+:)?text[^>]*>(.*?)</(?:[\\w.-]+:)?text>").find(chunk)
                 ?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim()
                 ?.ifBlank { null } ?: return@forEach
-            val srcRaw = Regex("""(?is)<content[^>]+src\s*=\s*"([^"]+)"""")
+            val srcRaw = Regex("""(?is)<(?:[\w.-]+:)?content[^>]+src\s*=\s*"([^"]+)"""")
                 .find(chunk)?.groupValues?.get(1) ?: return@forEach
             val src = srcRaw.substringBefore('#')
             val idx = hrefToSpineIndex[src]
@@ -734,6 +834,12 @@ class FormatImporter {
         return false
     }
 
+    private fun isJunkZipEntry(name: String): Boolean {
+        val n = name.replace('\\', '/')
+        val base = n.substringAfterLast('/')
+        return n.startsWith("__MACOSX/") || base.startsWith("._")
+    }
+
     private fun looksLikeFb2Zip(bytes: ByteArray): Boolean {
         if (!isZip(bytes)) return false
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
@@ -741,7 +847,7 @@ class FormatImporter {
             var count = 0
             var fb2 = 0
             while (e != null) {
-                if (!e.isDirectory) {
+                if (!e.isDirectory && !isJunkZipEntry(e.name)) {
                     count++
                     if (e.name.lowercase().endsWith(".fb2")) fb2++
                 }
@@ -766,12 +872,21 @@ class FormatImporter {
             var e = zis.nextEntry
             var found: ByteArray? = null
             while (e != null) {
-                if (!e.isDirectory && e.name.lowercase().endsWith(".fb2")) {
+                if (!e.isDirectory && !isJunkZipEntry(e.name) && e.name.lowercase().endsWith(".fb2")) {
                     found = zis.readBytes()
                 }
                 e = zis.nextEntry
             }
             return found ?: error("В ZIP нет FB2")
         }
+    }
+
+    companion object {
+        /** OPF manifest items, with or without a namespace prefix such as `opf:`. */
+        private val OPF_ITEM = Regex("""(?is)<(?:[\w.-]+:)?item\b([^>]+)/?>""")
+        private val OPF_ITEMREF = Regex("""(?is)<(?:[\w.-]+:)?itemref\b([^>]+)/?>""")
+        private val UNSUPPORTED_EXTENSIONS = listOf(
+            ".mobi", ".azw", ".azw3", ".doc", ".docx", ".djvu", ".ppt", ".pptx", ".odt", ".rtf",
+        )
     }
 }

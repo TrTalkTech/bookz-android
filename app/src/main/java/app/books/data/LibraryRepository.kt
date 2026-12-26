@@ -5,6 +5,7 @@ import android.net.Uri
 import app.books.highlights.MarkdownSerializer
 import app.books.importing.BookPackageMeta
 import app.books.importing.FormatImporter
+import app.books.importing.HtmlSanitize
 import app.books.reader.AudioBookmark
 import app.books.reader.TextLocator
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +41,15 @@ class LibraryRepository(private val context: Context) {
     /** Re-extract EPUB/FB2 package when assets/cover page are missing (legacy imports). */
     suspend fun ensurePackageReady(bookId: String): BookEntity? = withContext(Dispatchers.IO) {
         val book = db.books().getById(bookId) ?: return@withContext null
-        if (!packageNeedsRepair(book)) return@withContext book
+        if (!packageNeedsRepair(book)) {
+            repairSpineHtmlForWebView(book)
+            return@withContext book
+        }
         val original = File(book.filePath)
-        if (!original.exists()) return@withContext book
+        if (!original.exists()) {
+            repairSpineHtmlForWebView(book)
+            return@withContext book
+        }
         val bookDir = original.parentFile ?: return@withContext book
         val repaired = importer.repackage(
             originalFile = original,
@@ -56,7 +63,19 @@ class LibraryRepository(private val context: Context) {
             authors = repaired.meta.authors.joinToString(", ").ifBlank { book.authors },
         )
         db.books().upsert(updated)
+        repairSpineHtmlForWebView(updated)
         updated
+    }
+
+    private fun repairSpineHtmlForWebView(book: BookEntity) {
+        val spineDir = File(book.packagePath, "spine")
+        val files = spineDir.listFiles() ?: return
+        for (file in files) {
+            if (!file.isFile) continue
+            val html = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+            val fixed = HtmlSanitize.repairHtmlForWebView(html)
+            if (fixed != html) file.writeText(fixed, Charsets.UTF_8)
+        }
     }
 
     private fun packageNeedsRepair(book: BookEntity): Boolean {

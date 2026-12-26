@@ -60,6 +60,94 @@ class FormatImporterTest {
     }
 
     @Test
+    fun importsFb2ZipIgnoringMacOsJunkEntries() {
+        val fb2 = fixture("sample.fb2")
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bos).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("book.fb2"))
+            z.write(fb2)
+            z.closeEntry()
+            z.putNextEntry(java.util.zip.ZipEntry("__MACOSX/._book.fb2"))
+            z.write(byteArrayOf(0, 1, 2, 3))
+            z.closeEntry()
+            z.putNextEntry(java.util.zip.ZipEntry("notes.docx"))
+            z.write("docx".toByteArray())
+            z.closeEntry()
+        }
+        val imported = FormatImporter().importBytes(bos.toByteArray(), "bundle.zip", tmp.newFolder())
+        assertThat(imported.meta.format).isEqualTo(BookFormat.FB2)
+        assertThat(imported.meta.spine).isNotEmpty()
+    }
+
+    @Test
+    fun fb2BinaryImagesStayOutOfChapterHtml() {
+        val payload = java.util.Base64.getEncoder().encodeToString(ByteArray(48_000) { 7 })
+        val fb2 = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+              <description><title-info>
+                <book-title>Картинки</book-title>
+                <coverpage><image l:href="#cover.jpg"/></coverpage>
+              </title-info></description>
+              <body>
+                <section>
+                  <title><p>Глава 1</p></title>
+                  <p>Текст главы с иллюстрацией.</p>
+                  <p><image l:href="#img_1"/></p>
+                </section>
+              </body>
+              <binary id="cover.jpg" content-type="image/jpeg">$payload</binary>
+              <binary id="img_1" content-type="image/png">$payload</binary>
+            </FictionBook>
+        """.trimIndent().toByteArray()
+        val imported = FormatImporter().importBytes(fb2, "images.fb2", tmp.newFolder())
+        assertThat(imported.meta.spine.size).isAtLeast(2)
+        val chapter = imported.meta.spine.last()
+        val html = File(imported.packageDir, chapter).readText()
+        assertThat(html).doesNotContain(payload.take(80))
+        assertThat(html).contains("../assets/img_1.png")
+        assertThat(File(imported.packageDir, "assets/img_1.png").exists()).isTrue()
+        assertThat(File(imported.packageDir, "assets/cover.jpg").exists()).isTrue()
+    }
+
+    @Test
+    fun expandsSelfClosingTitleSoChapterBodySurvivesHtmlParse() {
+        val epub = selfClosingTitleEpub()
+        val imported = FormatImporter().importBytes(epub, "fb2-export.epub", tmp.newFolder())
+        val chapter = imported.meta.spine
+            .map { File(imported.packageDir, it) }
+            .first { it.readText().contains("Пароль") }
+            .readText()
+        assertThat(chapter).contains("<title></title>")
+        assertThat(chapter).doesNotContain("<title/>")
+        assertThat(chapter).contains("<body")
+        assertThat(chapter).contains("Пароль")
+    }
+
+    @Test
+    fun importsEpubWithNamespacedOpfTags() {
+        val epub = namespacedOpfEpub()
+        val imported = FormatImporter().importBytes(epub, "stanza.epub", tmp.newFolder())
+        assertThat(imported.meta.format).isEqualTo(BookFormat.EPUB)
+        assertThat(imported.meta.title).isEqualTo("Гимн")
+        assertThat(imported.meta.spine).isNotEmpty()
+        val body = imported.meta.spine.joinToString("\n") { rel ->
+            File(imported.packageDir, rel).readText()
+        }
+        assertThat(body).contains("Мы есть")
+        assertThat(imported.meta.toc.map { it.title }).contains("Глава")
+    }
+
+    @Test
+    fun rejectsUnsupportedMobiInsteadOfPlainText() {
+        val err = runCatching {
+            FormatImporter().importBytes("BOOKMOBI".toByteArray(), "novel.mobi", tmp.newFolder())
+        }.exceptionOrNull()
+        assertThat(err).isNotNull()
+        assertThat(err!!.message!!.lowercase()).contains("mobi")
+    }
+
+    @Test
     fun epubFootnoteLinksRewriteToSpineNotAssets() {
         val imported = FormatImporter().importBytes(fixture("footnotes.epub"), "footnotes.epub", tmp.newFolder())
         val chap = File(imported.packageDir, imported.meta.spine.first()).readText()
@@ -74,5 +162,124 @@ class FormatImporterTest {
         val notes = File(imported.packageDir, imported.meta.spine[notesIdx]).readText()
         assertThat(notes).contains("#back_n_1")
         assertThat(notes).contains("../spine/")
+    }
+
+    private fun selfClosingTitleEpub(): ByteArray {
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bos).use { z ->
+            fun put(name: String, text: String) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip")
+            put(
+                "META-INF/container.xml",
+                """
+                <?xml version="1.0"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.trimIndent(),
+            )
+            put(
+                "OPS/content.opf",
+                """
+                <?xml version="1.0"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Невидимый</dc:title>
+                  </metadata>
+                  <manifest>
+                    <item id="chap" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="chap"/>
+                  </spine>
+                </package>
+                """.trimIndent(),
+            )
+            put(
+                "OPS/ch1.xhtml",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                <head>
+                <title/>
+                <link rel="stylesheet" href="style.css" type="text/css"/>
+                </head>
+                <body><p>Пароль можно взломать</p></body>
+                </html>
+                """.trimIndent(),
+            )
+        }
+        return bos.toByteArray()
+    }
+
+    private fun namespacedOpfEpub(): ByteArray {
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bos).use { z ->
+            fun put(name: String, text: String) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip")
+            put(
+                "META-INF/container.xml",
+                """
+                <?xml version="1.0"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.trimIndent(),
+            )
+            put(
+                "OEBPS/content.opf",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <opf:package version="2.0" xmlns:opf="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                  <opf:metadata>
+                    <dc:title>Гимн</dc:title>
+                    <dc:creator>Rand</dc:creator>
+                  </opf:metadata>
+                  <opf:manifest>
+                    <opf:item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                    <opf:item id="chap" href="chap.xhtml" media-type="application/xhtml+xml"/>
+                  </opf:manifest>
+                  <opf:spine toc="ncx">
+                    <opf:itemref idref="chap"/>
+                  </opf:spine>
+                </opf:package>
+                """.trimIndent(),
+            )
+            put(
+                "OEBPS/toc.ncx",
+                """
+                <?xml version="1.0"?>
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                  <navMap>
+                    <navPoint id="chap" playOrder="1">
+                      <navLabel><text>Глава</text></navLabel>
+                      <content src="chap.xhtml"/>
+                    </navPoint>
+                  </navMap>
+                </ncx>
+                """.trimIndent(),
+            )
+            put(
+                "OEBPS/chap.xhtml",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Глава</title></head>
+                <body><p>Мы есть</p></body></html>
+                """.trimIndent(),
+            )
+        }
+        return bos.toByteArray()
     }
 }
